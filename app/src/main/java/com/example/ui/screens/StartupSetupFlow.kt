@@ -33,10 +33,13 @@ import androidx.compose.material.icons.outlined.Assignment
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.DirectionsBoat
 import androidx.compose.material.icons.outlined.FlightTakeoff
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Kitchen
 import androidx.compose.material.icons.outlined.LocationOn
+import androidx.compose.material.icons.outlined.NoteAdd
 import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material.icons.outlined.Restaurant
+import androidx.compose.material.icons.outlined.Save
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -75,11 +78,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.domain.AppExperienceMode
 import com.example.domain.CountryJurisdiction
 import com.example.domain.FacilitySector
 import com.example.ui.HoodCalculatorUiState
 import com.example.ui.HoodCalculatorViewModel
 import com.example.ui.components.GpsJurisdictionBanner
+import com.example.ui.components.SavedProjectsDialog
 import com.example.ui.theme.LocalEngineeringColors
 import com.example.ui.theme.MonoMetricStyle
 
@@ -157,6 +162,7 @@ fun StartupSetupFlow(
     var draftInitialHoodPos by rememberSaveable { mutableStateOf(uiState.input.hoodPositionNumber.ifBlank { "POS-01" }) }
     var showValidationErrors by rememberSaveable { mutableStateOf(false) }
     var countryDropdownExpanded by remember { mutableStateOf(false) }
+    var showFileDialog by remember { mutableStateOf(false) }
 
     if (currentStage == OnboardingStage.PROJECT_INFO) {
         BackHandler {
@@ -249,6 +255,69 @@ fun StartupSetupFlow(
                 .height(2.dp)
                 .background(engColors.royalGold)
         )
+
+        // File Action Strip on Screen 2 (New / Load Existing Project / Save / Mode)
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+            border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 860.dp)
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        viewModel.newBlankProject()
+                        draftProjectName = ""
+                        draftClientName = ""
+                        draftConsultantName = ""
+                        draftContractorName = ""
+                        showValidationErrors = false
+                    },
+                    modifier = Modifier.height(40.dp).testTag("setup_file_new_button")
+                ) {
+                    Icon(Icons.Outlined.NoteAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("New", style = MaterialTheme.typography.labelMedium)
+                }
+                OutlinedButton(
+                    onClick = { showFileDialog = true },
+                    modifier = Modifier.height(40.dp).testTag("setup_file_load_button")
+                ) {
+                    Icon(Icons.Outlined.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Load (${uiState.savedProjects.size})", style = MaterialTheme.typography.labelMedium)
+                }
+                OutlinedButton(
+                    onClick = {
+                        viewModel.saveCurrentProject(draftProjectName.ifBlank { uiState.input.projectName })
+                    },
+                    modifier = Modifier.height(40.dp).testTag("setup_file_save_button")
+                ) {
+                    Icon(Icons.Outlined.Save, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Save", style = MaterialTheme.typography.labelMedium)
+                }
+                Spacer(Modifier.weight(1f))
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = engColors.royalGoldSoft,
+                    border = BorderStroke(1.dp, engColors.royalGold)
+                ) {
+                    Text(
+                        text = uiState.experienceMode.shortLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+            }
+        }
 
         AnimatedContent(
             targetState = currentStage,
@@ -707,6 +776,19 @@ fun StartupSetupFlow(
                 }
             }
         }
+    }
+
+    if (showFileDialog) {
+        SavedProjectsDialog(
+            uiState = uiState,
+            viewModel = viewModel,
+            onDismiss = { showFileDialog = false },
+            onProjectLoadedOrCreated = {
+                if (uiState.savedProjects.isNotEmpty()) {
+                    onSetupComplete()
+                }
+            }
+        )
     }
 }
 

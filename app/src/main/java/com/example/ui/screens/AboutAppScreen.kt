@@ -27,22 +27,24 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Architecture
 import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.outlined.Devices
-import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Gavel
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Palette
-import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Verified
+import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material.icons.outlined.Logout
+import androidx.compose.material.icons.outlined.SwitchAccount
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -57,11 +59,14 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.data.auth.AuthSession
+import com.example.domain.AppExperienceMode
 import com.example.domain.CREATOR_BETA_LABEL
 import com.example.domain.CREATOR_SAFETY_DISCLAIMER
 import com.example.domain.CalculationStandard
 import com.example.domain.GENERAL_REPORT_NOTES
 import com.example.domain.HoodTreatmentOption
+import com.example.domain.WorkspaceViewMode
 import com.example.ui.components.EngineeringSectionCard
 import com.example.ui.theme.AppThemeSkin
 import com.example.ui.theme.LocalEngineeringColors
@@ -71,9 +76,14 @@ import com.example.ui.theme.LocalEngineeringColors
 fun AboutAppScreen(
     activeThemeSkin: AppThemeSkin = AppThemeSkin.ROYAL_NAVY_GOLD,
     onSelectThemeSkin: (AppThemeSkin) -> Unit = {},
-    onOpenWebAppClick: () -> Unit = {},
-    onExportHtmlClick: () -> Unit = {},
-    onShareHtmlClick: () -> Unit = {},
+    experienceMode: AppExperienceMode = AppExperienceMode.CONSULTANT,
+    onSelectExperienceMode: (AppExperienceMode) -> Unit = {},
+    workspaceViewMode: WorkspaceViewMode = WorkspaceViewMode.SCROLL_DOWN,
+    onSelectWorkspaceViewMode: (WorkspaceViewMode) -> Unit = {},
+    authSession: AuthSession = AuthSession(),
+    onOpenAuthDialog: () -> Unit = {},
+    onSwitchUser: () -> Unit = {},
+    onLogoutToWelcome: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val engColors = LocalEngineeringColors.current
@@ -182,61 +192,6 @@ fun AboutAppScreen(
 
             item {
                 EngineeringSectionCard(
-                    title = "Self-Contained Web App (Computer & Mobile)",
-                    icon = Icons.Outlined.Devices
-                ) {
-                    Text(
-                        text = "Open or export HoodFlow as a single offline HTML5 web application that automatically switches between Computer (Sidebar + Two-Pane Studio) and Mobile (Bottom Nav) layouts.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Button(
-                            onClick = onOpenWebAppClick,
-                            modifier = Modifier
-                                .weight(1.2f)
-                                .height(48.dp)
-                                .testTag("about_open_webapp_button"),
-                            shape = MaterialTheme.shapes.medium
-                        ) {
-                            Icon(Icons.Outlined.Devices, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Open Web App")
-                        }
-                        OutlinedButton(
-                            onClick = onExportHtmlClick,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .testTag("about_export_html_button"),
-                            shape = MaterialTheme.shapes.medium
-                        ) {
-                            Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(17.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Save .html")
-                        }
-                        OutlinedButton(
-                            onClick = onShareHtmlClick,
-                            modifier = Modifier
-                                .weight(0.9f)
-                                .height(48.dp)
-                                .testTag("about_share_html_button"),
-                            shape = MaterialTheme.shapes.medium
-                        ) {
-                            Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(17.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Share")
-                        }
-                    }
-                }
-            }
-
-            item {
-                EngineeringSectionCard(
                     title = "Appearance — Color Themes & Skins",
                     icon = Icons.Outlined.Palette
                 ) {
@@ -336,6 +291,131 @@ fun AboutAppScreen(
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+            }
+
+            item {
+                EngineeringSectionCard(
+                    title = "Workspace Mode & Navigation Layout",
+                    icon = Icons.Outlined.Tune
+                ) {
+                    Text(
+                        text = "Owner-Assigned Workspace Edition (USER / KEC vs CONSULTANT)",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    if (authSession.isSuperUser) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            AppExperienceMode.entries.forEach { mode ->
+                                FilterChip(
+                                    selected = experienceMode == mode,
+                                    onClick = { onSelectExperienceMode(mode) },
+                                    label = { Text(mode.label) },
+                                    modifier = Modifier.testTag("about_mode_${mode.name.lowercase()}")
+                                )
+                            }
+                        }
+                    } else {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = engColors.royalGoldSoft,
+                            border = BorderStroke(1.dp, engColors.royalGold)
+                        ) {
+                            Text(
+                                text = "${experienceMode.label} — Assigned & Locked by App Owner",
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                                    .testTag("about_owner_locked_edition")
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = "Calculator Page Layout (Scroll Down vs Sliding Pages)",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        WorkspaceViewMode.entries.forEach { viewMode ->
+                            FilterChip(
+                                selected = workspaceViewMode == viewMode,
+                                onClick = { onSelectWorkspaceViewMode(viewMode) },
+                                label = { Text(viewMode.label) },
+                                modifier = Modifier.testTag("about_view_${viewMode.name.lowercase()}")
+                            )
+                        }
+                    }
+                }
+            }
+
+            item {
+                EngineeringSectionCard(
+                    title = "Account & Session Control",
+                    icon = Icons.Outlined.VerifiedUser
+                ) {
+                    Text(
+                        text = "${authSession.mode.label} • ${authSession.displayName}",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = authSession.statusNote,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Button(
+                        onClick = onOpenAuthDialog,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("about_open_auth_button")
+                    ) {
+                        Icon(Icons.Outlined.VerifiedUser, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Manage Account & Approvals")
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onSwitchUser,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("about_switch_user_button")
+                        ) {
+                            Icon(Icons.Outlined.SwitchAccount, contentDescription = null, modifier = Modifier.size(17.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Switch User")
+                        }
+                        OutlinedButton(
+                            onClick = onLogoutToWelcome,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("about_logout_button")
+                        ) {
+                            Icon(Icons.Outlined.Logout, contentDescription = null, modifier = Modifier.size(17.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Logout")
                         }
                     }
                 }

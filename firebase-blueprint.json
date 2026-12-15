@@ -1,0 +1,111 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated HoodFlow user profile and workspace preferences.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "description": "Firebase Auth UID" },
+        "email": { "type": "string", "description": "Verified Google email address" },
+        "displayName": { "type": "string", "description": "Engineer display name" },
+        "role": { "type": "string", "enum": ["user", "consultant", "admin"], "description": "Assigned role" },
+        "preferredThemeSkin": { "type": "string", "description": "Selected AppThemeSkin enum name" },
+        "twoFactorPhone": { "type": "string", "description": "Verified E.164 SMS 2FA mobile number" },
+        "twoFactorVerified": { "type": "boolean", "description": "Whether SMS OTP 2FA was completed" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Last profile update timestamp" }
+      },
+      "required": ["uid", "email", "role", "updatedAt"]
+    },
+    "CloudProjectRecord": {
+      "title": "CloudProjectRecord",
+      "description": "Saved commercial kitchen ventilation engineering project synchronized per user.",
+      "type": "object",
+      "properties": {
+        "projectId": { "type": "string", "description": "Unique project identifier" },
+        "ownerUid": { "type": "string", "description": "Owner Firebase Auth UID" },
+        "ownerEmail": { "type": "string", "description": "Owner verified email" },
+        "projectName": { "type": "string", "description": "Project title" },
+        "clientName": { "type": "string", "description": "Client name" },
+        "facilitySector": { "type": "string", "description": "FacilitySector enum name" },
+        "countryCode": { "type": "string", "description": "CountryJurisdiction shortCode" },
+        "experienceMode": { "type": "string", "enum": ["USER", "CONSULTANT"], "description": "Workspace mode" },
+        "snapshotJson": { "type": "string", "description": "Serialized full engineering project state JSON" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Last saved timestamp" }
+      },
+      "required": ["projectId", "ownerUid", "projectName", "snapshotJson", "updatedAt"]
+    },
+    "AssignedUserAllowlist": {
+      "title": "AssignedUserAllowlist",
+      "description": "Online assigned-user authorization record keyed by lowercase email.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "description": "Lowercase authorized user email" },
+        "assignedName": { "type": "string", "description": "Full name or company tag" },
+        "assignedRole": { "type": "string", "enum": ["USER", "CONSULTANT"], "description": "Assigned workspace tier" },
+        "active": { "type": "boolean", "description": "Whether online login is currently enabled" },
+        "assignedByUid": { "type": "string", "description": "Admin UID who granted access" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Last modified timestamp" }
+      },
+      "required": ["email", "assignedRole", "active", "updatedAt"]
+    },
+    "AccessRequest": {
+      "title": "AccessRequest",
+      "description": "Pending user/consultant email verification request awaiting owner approval.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "description": "Lowercase verified Google email" },
+        "uid": { "type": "string", "description": "Firebase Auth UID" },
+        "displayName": { "type": "string", "description": "Requester display name" },
+        "status": { "type": "string", "enum": ["PENDING", "APPROVED", "REJECTED"], "description": "Approval state" },
+        "requestedAt": { "type": "string", "format": "date-time", "description": "Submission timestamp" }
+      },
+      "required": ["email", "uid", "status", "requestedAt"]
+    },
+    "OwnerSubmission": {
+      "title": "OwnerSubmission",
+      "description": "Owner-only engineering project submission copy readable strictly by the app owner.",
+      "type": "object",
+      "properties": {
+        "submissionId": { "type": "string", "description": "Unique submission identifier" },
+        "submittedByUid": { "type": "string", "description": "Submitting user UID" },
+        "submittedByEmail": { "type": "string", "description": "Submitting user email" },
+        "assignedRole": { "type": "string", "description": "Assigned role at submission time" },
+        "projectName": { "type": "string", "description": "Project title" },
+        "clientName": { "type": "string", "description": "Client name" },
+        "consultantName": { "type": "string", "description": "Consultant name" },
+        "equipmentContractorName": { "type": "string", "description": "Equipment contractor name" },
+        "facilitySector": { "type": "string", "description": "Facility sector" },
+        "countryCode": { "type": "string", "description": "Jurisdiction code" },
+        "primaryFlowM3h": { "type": "number", "description": "Primary governing exhaust flow" },
+        "snapshotJson": { "type": "string", "description": "Full engineering project JSON" },
+        "submittedAt": { "type": "string", "format": "date-time", "description": "Submission server timestamp" }
+      },
+      "required": ["submissionId", "submittedByUid", "projectName", "snapshotJson", "submittedAt"]
+    }
+  },
+  "auth": {
+    "providers": ["google.com", "phone"]
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User profile document owned by userId"
+    },
+    "/users/{userId}/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/CloudProjectRecord" },
+      "description": "Saved engineering projects owned by userId"
+    },
+    "/assigned_users/{emailKey}": {
+      "schema": { "$ref": "#/entities/AssignedUserAllowlist" },
+      "description": "Online assigned-user validation directory keyed by lowercase email"
+    },
+    "/access_requests/{emailKey}": {
+      "schema": { "$ref": "#/entities/AccessRequest" },
+      "description": "Signup access requests pending owner review"
+    },
+    "/owner_submissions/{submissionId}": {
+      "schema": { "$ref": "#/entities/OwnerSubmission" },
+      "description": "Owner-only engineering project archive"
+    }
+  }
+}

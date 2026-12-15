@@ -64,6 +64,20 @@ enum class AppThemeSkin(
         swatchPrimary = Color(0xFF3A241B),
         swatchAccent = Color(0xFFD97706),
         swatchSurface = Color(0xFFFAF6EE)
+    ),
+    WHITE_BLACK_GOLD(
+        displayName = "White, Black & 24K Gold",
+        subtitle = "Crisp Gallery White, Obsidian Ink & 24K Gold",
+        swatchPrimary = Color(0xFF0A0A0A),
+        swatchAccent = Color(0xFFD4AF37),
+        swatchSurface = Color(0xFFFFFFFF)
+    ),
+    ROYAL_PEARL_WHITE_GOLD(
+        displayName = "Royal Pearl White & Gold",
+        subtitle = "Pure White Atelier, Imperial Sapphire & 24K Gold",
+        swatchPrimary = Color(0xFF142E6E),
+        swatchAccent = Color(0xFFC59B27),
+        swatchSurface = Color(0xFFFFFFFF)
     )
 }
 
@@ -320,6 +334,92 @@ private fun resolveColorScheme(skin: AppThemeSkin, useDark: Boolean): ColorSchem
             outlineVariant = Color(0xFFE0D5C1)
         )
     }
+
+    AppThemeSkin.WHITE_BLACK_GOLD -> if (useDark) {
+        DarkColorScheme.copy(
+            primary = Color(0xFFD4AF37),
+            onPrimary = Color(0xFF0A0A0A),
+            primaryContainer = Color(0xFF2B230B),
+            onPrimaryContainer = Color(0xFFFAEDB7),
+            secondary = Color(0xFFE5C158),
+            onSecondary = Color(0xFF141108),
+            secondaryContainer = Color(0xFF231D0E),
+            onSecondaryContainer = Color(0xFFF6E39C),
+            tertiary = Color(0xFFF3D56B),
+            background = Color(0xFF0A0A0C),
+            surface = Color(0xFF121216),
+            surfaceVariant = Color(0xFF1C1C22),
+            surfaceContainerHigh = Color(0xFF25252D),
+            outline = Color(0xFF4B4229),
+            outlineVariant = Color(0xFF2C2A22)
+        )
+    } else {
+        LightColorScheme.copy(
+            primary = Color(0xFF0A0A0A),
+            onPrimary = Color(0xFFFFFFFF),
+            primaryContainer = Color(0xFFFAF3DC),
+            onPrimaryContainer = Color(0xFF1A1404),
+            secondary = Color(0xFF1F1F24),
+            onSecondary = Color(0xFFFFFFFF),
+            secondaryContainer = Color(0xFFF4F4F5),
+            onSecondaryContainer = Color(0xFF18181B),
+            tertiary = Color(0xFFB8860B),
+            onTertiary = Color(0xFFFFFFFF),
+            tertiaryContainer = Color(0xFFFEF7E0),
+            onTertiaryContainer = Color(0xFF422C00),
+            background = Color(0xFFFFFFFF),
+            onBackground = Color(0xFF0A0A0A),
+            surface = Color(0xFFFFFFFF),
+            onSurface = Color(0xFF0A0A0A),
+            surfaceVariant = Color(0xFFF4F4F5),
+            onSurfaceVariant = Color(0xFF3F3F46),
+            surfaceContainerLow = Color(0xFFFAFAFA),
+            surfaceContainerHigh = Color(0xFFF0F0F2),
+            outline = Color(0xFFD4D4D8),
+            outlineVariant = Color(0xFFE4E4E7)
+        )
+    }
+
+    AppThemeSkin.ROYAL_PEARL_WHITE_GOLD -> if (useDark) {
+        DarkColorScheme.copy(
+            primary = Color(0xFF9DB8FF),
+            onPrimary = Color(0xFF0B183D),
+            primaryContainer = Color(0xFF1B326B),
+            onPrimaryContainer = Color(0xFFE4ECFF),
+            secondary = Color(0xFFD4AF37),
+            tertiary = Color(0xFFEAD17A),
+            background = Color(0xFF0A1020),
+            surface = Color(0xFF10182E),
+            surfaceVariant = Color(0xFF182442),
+            outline = Color(0xFF3A4C75),
+            outlineVariant = Color(0xFF263354)
+        )
+    } else {
+        LightColorScheme.copy(
+            primary = Color(0xFF142E6E),
+            onPrimary = Color(0xFFFFFFFF),
+            primaryContainer = Color(0xFFE6EEFF),
+            onPrimaryContainer = Color(0xFF0B1A44),
+            secondary = Color(0xFF1E4AD8),
+            onSecondary = Color(0xFFFFFFFF),
+            secondaryContainer = Color(0xFFEEF3FF),
+            onSecondaryContainer = Color(0xFF102A6B),
+            tertiary = Color(0xFFB8860B),
+            onTertiary = Color(0xFFFFFFFF),
+            tertiaryContainer = Color(0xFFFCF4D9),
+            onTertiaryContainer = Color(0xFF3E2B00),
+            background = Color(0xFFFFFFFF),
+            onBackground = Color(0xFF0B1328),
+            surface = Color(0xFFFFFFFF),
+            onSurface = Color(0xFF0B1328),
+            surfaceVariant = Color(0xFFF4F7FD),
+            onSurfaceVariant = Color(0xFF334155),
+            surfaceContainerLow = Color(0xFFFAFBFD),
+            surfaceContainerHigh = Color(0xFFEDF2FA),
+            outline = Color(0xFFCBD5E1),
+            outlineVariant = Color(0xFFE2E8F0)
+        )
+    }
 }
 
 private fun resolveEngineeringColors(skin: AppThemeSkin, useDark: Boolean): EngineeringStatusColors = when (skin) {
@@ -399,5 +499,31 @@ private fun resolveEngineeringColors(skin: AppThemeSkin, useDark: Boolean): Engi
         royalEnd = Color(0xFF563425),
         royalGold = Color(0xFFF2AA4C),
         royalGoldSoft = if (useDark) Color(0xFF332316) else Color(0xFFFCF2E2)
+    )
+
+    AppThemeSkin.WHITE_BLACK_GOLD -> EngineeringStatusColors(
+        pass = if (useDark) DarkPassEmerald else PassEmerald,
+        passContainer = if (useDark) DarkPassEmeraldContainer else PassEmeraldContainer,
+        warn = if (useDark) DarkWarnAmber else WarnAmber,
+        warnContainer = if (useDark) DarkWarnAmberContainer else WarnAmberContainer,
+        alert = if (useDark) DarkAlertRed else AlertRed,
+        alertContainer = if (useDark) DarkAlertRedContainer else AlertRedContainer,
+        royalStart = Color(0xFF0A0A0A),
+        royalEnd = Color(0xFF1F1F24),
+        royalGold = Color(0xFFD4AF37),
+        royalGoldSoft = if (useDark) Color(0xFF29210B) else Color(0xFFFAF3DC)
+    )
+
+    AppThemeSkin.ROYAL_PEARL_WHITE_GOLD -> EngineeringStatusColors(
+        pass = if (useDark) DarkPassEmerald else PassEmerald,
+        passContainer = if (useDark) DarkPassEmeraldContainer else PassEmeraldContainer,
+        warn = if (useDark) DarkWarnAmber else WarnAmber,
+        warnContainer = if (useDark) DarkWarnAmberContainer else WarnAmberContainer,
+        alert = if (useDark) DarkAlertRed else AlertRed,
+        alertContainer = if (useDark) DarkAlertRedContainer else AlertRedContainer,
+        royalStart = Color(0xFF102458),
+        royalEnd = Color(0xFF1D3E8A),
+        royalGold = Color(0xFFC89D28),
+        royalGoldSoft = if (useDark) Color(0xFF222E4D) else Color(0xFFFCF5DF)
     )
 }

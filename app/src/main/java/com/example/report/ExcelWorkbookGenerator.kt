@@ -513,11 +513,103 @@ object ExcelWorkbookGenerator {
             formulaStrCell("G33", "IF(\$C\$8=\"Imperial\",E33,C33)", if (isImp) "CFM" else "m³/h", 9)
             hiddenCountryCell(33)
         })
+        val dsSheet1 = bundle.ductSizerResult
+        val pdSheet1 = bundle.pressureDropResult
+        val sheet1ExtraRows = listOf(
+            MetricRow(
+                "Optimum Main Duct Velocity (Code)",
+                primary.optimumDuctVelocityMs,
+                "m/s",
+                primary.optimumDuctVelocityMs * 196.8504,
+                "fpm",
+                7
+            ),
+            MetricRow(
+                "Optimum Hood Spigot Exhaust Velocity",
+                spigots.optimumExhaustSpigotVelocityMs,
+                "m/s",
+                spigots.optimumExhaustSpigotVelocityMs * 196.8504,
+                "fpm",
+                7
+            ),
+            MetricRow(
+                "Supply Through Hood Flow (0 if Off)",
+                supply.hoodIntegratedSupplyM3h,
+                "m³/h",
+                supply.hoodIntegratedSupplyCfm,
+                "CFM",
+                6
+            ),
+            MetricRow(
+                if (supply.kitchenLayout == com.example.domain.KitchenLayoutType.BACK_OF_HOUSE)
+                    "BOH 15% Negative Pressure Transfer"
+                else
+                    "Open Kitchen Work-Area Supply (${supply.recommendedWorkAreaSupplyPct}%)",
+                supply.recommendedWorkAreaSupplyM3h,
+                "m³/h",
+                supply.recommendedWorkAreaSupplyCfm,
+                "CFM",
+                6
+            ),
+            MetricRow(
+                "Inward Transfer Air (Odor Containment)",
+                supply.recommendedDiningTransferAirM3h,
+                "m³/h",
+                supply.recommendedDiningTransferAirCfm,
+                "CFM",
+                6
+            ),
+            MetricRow(
+                "Sized Main Duct @ ${fmt1(dsSheet1?.targetVelocityMs ?: primary.ductVelocityMs)} m/s",
+                (dsSheet1?.recommendedCircularDiameterMm ?: spigots.exhaustCircularDiameterMm).toDouble(),
+                "mm Ø",
+                (dsSheet1?.recommendedCircularDiameterMm ?: spigots.exhaustCircularDiameterMm) / 25.4,
+                "in Ø",
+                10
+            ),
+            MetricRow(
+                "External Duct & Fittings ΔP (Darcy)",
+                (pdSheet1?.totalExternalDuctAndFittingsPa ?: pcu.ductworkAndDischargeLossPa).toDouble(),
+                "Pa",
+                (pdSheet1?.totalExternalDuctAndFittingsPa ?: pcu.ductworkAndDischargeLossPa) * 0.00401865,
+                "in.wg",
+                7
+            ),
+            MetricRow(
+                "Calculated Fan ESP (Duct + Hood)",
+                (pdSheet1?.calculatedFanEspPa ?: pcu.externalStaticPressurePa).toDouble(),
+                "Pa",
+                (pdSheet1?.calculatedFanEspPa ?: pcu.externalStaticPressurePa) * 0.00401865,
+                "in.wg",
+                7
+            )
+        )
         for (r in 34..lastCountryRow) {
-            sb.append(row(r, 18.0) {
+            val extraIdx = r - 34
+            val m = sheet1ExtraRows.getOrNull(extraIdx)
+            sb.append(row(r, 20.0) {
+                if (m != null) {
+                    strCell("A$r", m.label, 8)
+                    numCell("B$r", m.metricVal, m.styleIdx)
+                    strCell("C$r", m.metricUnit, 4)
+                    numCell("D$r", m.imperialVal, m.styleIdx)
+                    strCell("E$r", m.imperialUnit, 4)
+                    formulaNumCell("F$r", "IF(\$C\$8=\"Imperial\",D$r,B$r)", if (isImp) m.imperialVal else m.metricVal, m.styleIdx)
+                    formulaStrCell("G$r", "IF(\$C\$8=\"Imperial\",E$r,C$r)", if (isImp) m.imperialUnit else m.metricUnit, 4)
+                }
                 hiddenCountryCell(r)
             })
         }
+        val balanceRow = lastCountryRow + 1
+        sb.append(row(balanceRow, 28.0) {
+            strCell("A$balanceRow", "Pressure & Airflow Balance Rule", 8)
+            strCell("B$balanceRow", supply.airflowBalanceHeadline, 9)
+            strCell("C$balanceRow", supply.airflowBalanceGuidance, 4)
+            strCell("D$balanceRow", "Exhaust: ${fmt0(primary.flowLitersPerSec)} L/s | ${fmt0(primary.flowCfm)} CFM", 4)
+            strCell("E$balanceRow", "Opt Spigot ${fmt1(spigots.optimumExhaustSpigotVelocityMs)} m/s", 4)
+            strCell("F$balanceRow", spigots.optimumSpigotCodeBasis, 4)
+            strCell("G$balanceRow", supply.kitchenLayout.shortLabel, 4)
+        })
 
         sb.append("</sheetData>")
         // Excel Data Validations: Country dropdown ($C$7) & Metric/Imperial toggle ($C$8)
@@ -806,20 +898,72 @@ object ExcelWorkbookGenerator {
         }
         r++
 
-        // Spigot Sizing Block
+        // Spigot Sizing, Optimum Velocities & Supply/Pressure Balance Block
+        val primaryRes = bundle.primaryResult
         sb.append(row(r, 22.0) {
-            strCell("A$r", "EXHAUST & SUPPLY SPIGOT SIZING + DUCT VELOCITY LIMITS", 2)
+            strCell("A$r", "EXHAUST FLOWS, OPTIMUM SPIGOT VELOCITIES & PRESSURE BALANCE", 2)
             for (c in 2..7) strCell("${colLetter(c)}$r", "", 2)
         })
         r++
         val spigotRows = listOf(
-            listOf("Exhaust Spigots (${spigots.exhaustSpigotCount}×)", "Circular Ø${spigots.exhaustCircularDiameterMm} mm (${fmt2(spigots.exhaustCircularVelocityMs)} m/s)", "Rect ${spigots.exhaustRectWidthMm}×${spigots.exhaustRectHeightMm} mm (${fmt2(spigots.exhaustRectVelocityMs)} m/s)", "Opt ${fmt1(spigots.optimumExhaustSpigotVelocityMs)} m/s", "Max Main ≤ ${fmt1(spigots.maxMainExhaustDuctVelocityMs)} m/s"),
-            listOf("Supply Spigots (${spigots.supplySpigotCount}×)", "Circular Ø${spigots.supplyCircularDiameterMm} mm (${fmt2(spigots.supplyCircularVelocityMs)} m/s)", "Rect ${spigots.supplyRectWidthMm}×${spigots.supplyRectHeightMm} mm (${fmt2(spigots.supplyRectVelocityMs)} m/s)", "Opt ${fmt1(spigots.optimumSupplySpigotVelocityMs)} m/s", "Max Main ≤ ${fmt1(spigots.maxMainSupplyDuctVelocityMs)} m/s"),
-            listOf("Supply Air (${supply.kitchenLayout.shortLabel})", "${fmt0(supply.mechanicalSupplyM3h)} m³/h", "${fmt0(supply.mechanicalSupplyCfm)} CFM", supply.deliveryMethod.shortLabel, if (supply.supplyThroughHood) "Hood Supply: ${fmt0(supply.hoodIntegratedSupplyM3h)} m³/h" else "External Diffusers"),
-            listOf("Main Exhaust Duct Input", if (input.ductShape == DuctShape.RECTANGULAR) "${fmt0(input.ductWidthMm)}×${fmt0(input.ductHeightMm)} mm Rect" else "Ø${fmt0(input.ductDiameterMm)} mm Round", "${fmt2(bundle.primaryResult.ductVelocityMs)} m/s", "${fmt0(bundle.primaryResult.ductVelocityFpm)} fpm", bundle.primaryResult.ductVelocityStatus.label)
+            listOf(
+                "Required Hood Exhaust Flow",
+                "${fmt0(primaryRes.flowM3PerHour)} m³/h",
+                "${fmt0(primaryRes.flowLitersPerSec)} L/s",
+                "${fmt0(primaryRes.flowCfm)} CFM",
+                "${fmt2(primaryRes.ductVelocityMs)} m/s (${fmt0(primaryRes.ductVelocityFpm)} fpm)"
+            ),
+            listOf(
+                "Optimum Velocities (Code Envelope)",
+                "Main Duct Opt ${fmt1(primaryRes.optimumDuctVelocityMs)} m/s",
+                "Hood Spigot Opt ${fmt1(spigots.optimumExhaustSpigotVelocityMs)} m/s",
+                "Range ${fmt1(spigots.codeMinSpigotVelocityMs)}–${fmt1(spigots.codeMaxSpigotVelocityMs)} m/s",
+                spigots.optimumSpigotCodeBasis
+            ),
+            listOf(
+                "Exhaust Spigots (${spigots.exhaustSpigotCount}×)",
+                "Circular Ø${spigots.exhaustCircularDiameterMm} mm (${fmt2(spigots.exhaustCircularVelocityMs)} m/s)",
+                "Rect ${spigots.exhaustRectWidthMm}×${spigots.exhaustRectHeightMm} mm (${fmt2(spigots.exhaustRectVelocityMs)} m/s)",
+                "Opt ${fmt1(spigots.optimumExhaustSpigotVelocityMs)} m/s",
+                "Max Main ≤ ${fmt1(spigots.maxMainExhaustDuctVelocityMs)} m/s"
+            ),
+            listOf(
+                "Supply Spigots (${spigots.supplySpigotCount}×)",
+                "Circular Ø${spigots.supplyCircularDiameterMm} mm (${fmt2(spigots.supplyCircularVelocityMs)} m/s)",
+                "Rect ${spigots.supplyRectWidthMm}×${spigots.supplyRectHeightMm} mm (${fmt2(spigots.supplyRectVelocityMs)} m/s)",
+                "Opt ${fmt1(spigots.optimumSupplySpigotVelocityMs)} m/s",
+                "Max Main ≤ ${fmt1(spigots.maxMainSupplyDuctVelocityMs)} m/s"
+            ),
+            listOf(
+                "Supply Air (${supply.kitchenLayout.shortLabel})",
+                "${fmt0(supply.mechanicalSupplyM3h)} m³/h (${fmt0(supply.mechanicalSupplyLs)} L/s)",
+                "${fmt0(supply.mechanicalSupplyCfm)} CFM",
+                supply.deliveryMethod.shortLabel,
+                if (supply.supplyThroughHood) "Hood Supply: ${fmt0(supply.hoodIntegratedSupplyM3h)} m³/h (${fmt0(supply.hoodIntegratedSupplyCfm)} CFM @ ${fmt2(supply.hoodIntegratedSlotVelocityMs)} m/s)" else "100% External Diffusers"
+            ),
+            listOf(
+                supply.airflowBalanceHeadline,
+                if (supply.kitchenLayout == com.example.domain.KitchenLayoutType.BACK_OF_HOUSE)
+                    "Neg Press ${supply.negativePressurePct}% (${fmt0(supply.transferAirM3h)} m³/h)"
+                else
+                    "Work Area ${supply.recommendedWorkAreaSupplyPct}%: ${fmt0(supply.recommendedWorkAreaSupplyM3h)} m³/h",
+                if (supply.kitchenLayout == com.example.domain.KitchenLayoutType.BACK_OF_HOUSE)
+                    "${fmt0(supply.transferAirLs)} L/s | ${fmt0(supply.transferAirCfm)} CFM"
+                else
+                    "Transfer ${supply.recommendedDiningTransferAirPct}%: ${fmt0(supply.recommendedDiningTransferAirM3h)} m³/h",
+                supply.targetNegativePressurePa,
+                supply.airflowBalanceGuidance
+            ),
+            listOf(
+                "Main Exhaust Duct Input",
+                if (input.ductShape == DuctShape.RECTANGULAR) "${fmt0(input.ductWidthMm)}×${fmt0(input.ductHeightMm)} mm Rect" else "Ø${fmt0(input.ductDiameterMm)} mm Round",
+                "${fmt2(primaryRes.ductVelocityMs)} m/s",
+                "${fmt0(primaryRes.ductVelocityFpm)} fpm",
+                primaryRes.ductVelocityStatus.label
+            )
         )
         spigotRows.forEach { cols ->
-            sb.append(row(r, 22.0) {
+            sb.append(row(r, 24.0) {
                 cols.forEachIndexed { idx, text ->
                     strCell("${colLetter(idx + 1)}$r", text, if (idx == 0) 8 else 4)
                 }
@@ -910,13 +1054,14 @@ object ExcelWorkbookGenerator {
             r++
         }
 
-        // UL 1046 Grease Filter, Duct Sizer & Seismic Hanging Load Block
+        // UL 1046 Grease Filter, Duct Sizer (Velocity Selector), Pressure Drop Calculator & Seismic Hanging Load
         val gf = bundle.greaseFilterResult
         val ds = bundle.ductSizerResult
         val sh = bundle.seismicHangingResult
-        if (gf != null || ds != null || sh != null) {
+        val pd = bundle.pressureDropResult
+        if (gf != null || ds != null || sh != null || pd != null) {
             sb.append(row(r, 22.0) {
-                strCell("A$r", "UL 1046 GREASE FILTER, DUCT SIZER & SEISMIC HANGING POINT LOAD", 2)
+                strCell("A$r", "UL 1046 FILTER, DUCT SIZER (VELOCITY SELECTOR), PRESSURE DROP & SEISMIC LOAD", 2)
                 for (c in 2..7) strCell("${colLetter(c)}$r", "", 2)
             })
             r++
@@ -932,11 +1077,52 @@ object ExcelWorkbookGenerator {
             }
             if (ds != null) {
                 sb.append(row(r, 24.0) {
-                    strCell("A$r", "Sized Main Duct (${fmt1(ds.targetVelocityMs)} m/s)", 8)
+                    strCell("A$r", "Duct Sizer (Sel ${fmt1(ds.targetVelocityMs)} m/s / Opt ${fmt1(ds.optimumCodeVelocityMs)} m/s)", 8)
                     strCell("B$r", "Circular Ø${ds.recommendedCircularDiameterMm} mm (${fmt2(ds.circularVelocityMs)} m/s)", 4)
                     strCell("C$r", "Rect ${ds.recommendedRectWidthMm}×${ds.recommendedRectHeightMm} mm (${fmt2(ds.rectVelocityMs)} m/s)", 4)
-                    strCell("D$r", "De ${ds.equivalentDiameterMm} mm • Loss ${fmt2(ds.frictionLossPaPerM)} Pa/m (${ds.estimatedTotalRunLossPa} Pa)", 4)
-                    strCell("E$r", ds.recommendedSheetGauge, 4)
+                    strCell("D$r", "Flow ${fmt0(ds.designFlowM3h)} m³/h | ${fmt0(ds.designFlowLs)} L/s | ${fmt0(ds.designFlowCfm)} CFM | De ${ds.equivalentDiameterMm} mm", 4)
+                    strCell("E$r", "Loss ${fmt2(ds.frictionLossPaPerM)} Pa/m (${ds.estimatedTotalRunLossPa} Pa) | ${ds.recommendedSheetGauge}", 4)
+                })
+                r++
+            }
+            if (pd != null) {
+                sb.append(row(r, 22.0) {
+                    strCell("A$r", "PRESSURE DROP CALCULATOR (DARCY-WEISBACH & SYSTEM ESP / TSP)", 2)
+                    for (c in 2..7) strCell("${colLetter(c)}$r", "", 2)
+                })
+                r++
+                sb.append(row(r, 24.0) {
+                    strCell("A$r", "Duct & Flow Basis", 8)
+                    strCell("B$r", pd.ductSpecLabel, 4)
+                    strCell("C$r", "${fmt0(pd.airflowM3h)} m³/h | ${fmt0(pd.airflowLs)} L/s | ${fmt0(pd.airflowCfm)} CFM", 4)
+                    strCell("D$r", "Vel ${fmt2(pd.ductVelocityMs)} m/s | ${fmt2(pd.frictionLossPaPerM)} Pa/m", 4)
+                    strCell("E$r", "ESP ${pd.calculatedFanEspPa} Pa (${fmt2(pd.calculatedFanEspInWg)} in.wg) | TSP ${pd.calculatedFanTspPa} Pa", 9)
+                })
+                r++
+                sb.append(row(r, 20.0) {
+                    strCell("A$r", "Pressure Loss Component", 3)
+                    strCell("B$r", "Engineering Detail", 3)
+                    strCell("C$r", "Pressure Drop (Pa)", 3)
+                    strCell("D$r", "Share (%)", 3)
+                    strCell("E$r", "Summary", 3)
+                })
+                r++
+                pd.breakdownLines.forEach { line ->
+                    sb.append(row(r, 20.0) {
+                        strCell("A$r", line.componentName, 4)
+                        strCell("B$r", line.detailSpec, 4)
+                        numCell("C$r", line.pressureDropPa.toDouble(), 6)
+                        numCell("D$r", line.sharePct.toDouble(), 6)
+                        strCell("E$r", "${line.pressureDropPa} Pa", 4)
+                    })
+                    r++
+                }
+                sb.append(row(r, 22.0) {
+                    strCell("A$r", "TOTAL FAN STATIC PRESSURE (ESP / TSP)", 8)
+                    strCell("B$r", "Ext Duct ${pd.totalExternalDuctAndFittingsPa} Pa + Hood ${pd.hoodAndFilterDropPa} Pa + PCU ${pd.pcuInternalDropPa} Pa", 4)
+                    numCell("C$r", pd.calculatedFanTspPa.toDouble(), 9)
+                    strCell("D$r", "ESP ${pd.calculatedFanEspPa} Pa", 8)
+                    strCell("E$r", "Shaft ${fmt2(pd.estimatedFanShaftPowerKw)} kW", 4)
                 })
                 r++
             }
@@ -947,6 +1133,78 @@ object ExcelWorkbookGenerator {
                     strCell("C$r", "Grid ${sh.hangerGridLabel} (≤${sh.maxPointSpacingMm}mm)", 4)
                     strCell("D$r", "${fmt1(sh.staticLoadPerPointKg)} kg/pt (Seismic ${fmt2(sh.seismicCombinedLoadPerPointKn)} kN, SF ${fmt1(sh.rodSafetyFactor)}:1)", 4)
                     strCell("E$r", sh.recommendedAnchorSpec, 4)
+                })
+                r++
+            }
+            r++
+        }
+
+        // Equipment-Under-Hood Thermal Plume Mini-CFD Analysis
+        bundle.thermalPlumeCfd?.let { cfd ->
+            sb.append(row(r, 22.0) {
+                strCell("A$r", "EQUIPMENT-UNDER-HOOD THERMAL PLUME MINI-CFD ANALYSIS (MAX / MIN ACROSS HOOD)", 2)
+                for (c in 2..7) strCell("${colLetter(c)}$r", "", 2)
+            })
+            r++
+            val cfdMeta = listOf(
+                listOf(
+                    "Max / Min Plume Velocity (m/s)",
+                    "Max ${fmt2(cfd.maxPlumeVelocityMs)} m/s",
+                    "Min ${fmt2(cfd.minPlumeVelocityMs)} m/s",
+                    "Face Vel ${fmt2(cfd.hoodFaceVelocityMs)} m/s",
+                    "Capture ${cfd.captureEfficiencyPct}% (${cfd.spillageRiskLabel})"
+                ),
+                listOf(
+                    "Peak / Min Plume Temp (°C) & Load",
+                    "Peak ${fmt0(cfd.maxPlumeTempC)} °C",
+                    "Min ${fmt0(cfd.minPlumeTempC)} °C",
+                    "Convective Q_c ${fmt1(cfd.totalConvectiveLoadKw)} kW",
+                    if (cfd.isSpillageSafe) "SPILLAGE CONTAINED" else "CHECK CAPTURE MARGIN"
+                )
+            )
+            cfdMeta.forEach { cols ->
+                sb.append(row(r, 22.0) {
+                    cols.forEachIndexed { idx, txt ->
+                        strCell("${colLetter(idx + 1)}$r", txt, if (idx == 0) 8 else if (idx == 4 && !cfd.isSpillageSafe) 5 else 4)
+                    }
+                })
+                r++
+            }
+            if (cfd.zones.isNotEmpty()) {
+                sb.append(row(r, 22.0) {
+                    val hdr = listOf(
+                        "Appliance Zone Under Hood",
+                        "Fuel & Duty",
+                        "Hood Span (%)",
+                        "Unit / Conv kW",
+                        "Plume Vel (m/s)",
+                        "Peak Temp (°C)",
+                        "Heat Flux (kW/m²)"
+                    )
+                    hdr.forEachIndexed { i, title -> strCell("${colLetter(i + 1)}$r", title, 3) }
+                })
+                r++
+                cfd.zones.forEach { z ->
+                    val isPeak = z.centerlineVelocityMs >= cfd.maxPlumeVelocityMs - 0.01
+                    val rowStyle = if (isPeak) 5 else 4
+                    val spanStart = kotlin.math.round(z.startXFraction * 100f).toInt()
+                    val spanEnd = kotlin.math.round((z.startXFraction + z.widthFraction) * 100f).toInt()
+                    sb.append(row(r, 22.0) {
+                        strCell("A$r", z.applianceName, if (isPeak) 5 else 8)
+                        strCell("B$r", "${z.fuelLabel} | ${z.duty.shortLabel}", rowStyle)
+                        strCell("C$r", "$spanStart% – $spanEnd%", rowStyle)
+                        strCell("D$r", "${fmt1(z.powerKw)} / ${fmt1(z.convectiveKw)} kW", rowStyle)
+                        numCell("E$r", z.centerlineVelocityMs, 7)
+                        numCell("F$r", z.peakPlumeTempC, 6)
+                        numCell("G$r", z.heatFluxKwM2, 10)
+                    })
+                    r++
+                }
+            }
+            cfd.cfdSummaryNotes.forEachIndexed { i, note ->
+                sb.append(row(r, 26.0) {
+                    strCell("A$r", "CFD Note ${i + 1}", 8)
+                    strCell("B$r", note, 4)
                 })
                 r++
             }
@@ -1157,6 +1415,34 @@ object ExcelWorkbookGenerator {
                     strCell("B$r", sc.tradeCode, 4)
                     strCell("C$r", sc.summary, 4)
                     strCell("D$r", sc.responsibilities.joinToString(" | "), 4)
+                })
+                r++
+            }
+        }
+
+        r++
+        sb.append(row(r, 22.0) {
+            strCell("A$r", "HIGHLIGHTED USER INTERVENTIONS & MODIFIED GENERAL NOTES (${bundle.userInterventionNotes.size})", 2)
+            strCell("B$r", "", 2)
+            strCell("C$r", "", 2)
+            strCell("D$r", "", 2)
+        })
+        r++
+        if (bundle.userInterventionNotes.isEmpty()) {
+            sb.append(row(r, 26.0) {
+                strCell("A$r", "Code Defaults Active", 8)
+                strCell("B$r", "0 Overrides", 4)
+                strCell("C$r", "Automatic Code Baseline", 4)
+                strCell("D$r", "All duct velocities, spigot dimensions, pressure containment ratios, and hood geometries follow standard code defaults without manual user overrides.", 4)
+            })
+            r++
+        } else {
+            bundle.userInterventionNotes.forEach { n ->
+                sb.append(row(r, 34.0) {
+                    strCell("A$r", "[${n.section}] ${n.parameterLabel}", 5)
+                    strCell("B$r", if (n.isCodeClamped) "CODE-CLAMPED" else "USER OVERRIDE", 5)
+                    strCell("C$r", "${n.previousValue} → ${n.newValue}", 5)
+                    strCell("D$r", n.engineeringImpact, 5)
                 })
                 r++
             }

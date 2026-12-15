@@ -471,5 +471,125 @@ class HoodCalculatorViewModelTest {
         vm.selectHoodType(HoodType.OUTDOOR_PATIO)
         assertEquals(HoodType.OUTDOOR_PATIO, vm.uiState.value.input.hoodType)
     }
+
+    @Test
+    fun `duct velocity selector pressure drop sync to pcu and optimum spigot velocity update state`() {
+        val vm = HoodCalculatorViewModel()
+        vm.updateDuctSizerConfig(targetVelocityMs = 5.0)
+        val diaAt5 = vm.uiState.value.bundle.ductSizerResult!!.recommendedCircularDiameterMm
+
+        vm.updateDuctSizerConfig(targetVelocityMs = 10.0)
+        val diaAt10 = vm.uiState.value.bundle.ductSizerResult!!.recommendedCircularDiameterMm
+        assertTrue("Increasing velocity must shrink duct diameter", diaAt5 > diaAt10)
+
+        vm.updatePressureDropConfig(straightDuctLengthM = 55.0, elbows90Count = 6, safetyMarginPct = 15)
+        val calculatedExtLoss = vm.uiState.value.bundle.pressureDropResult!!.totalExternalDuctAndFittingsPa
+        assertTrue(calculatedExtLoss > 150)
+
+        vm.applyPressureDropToPcu()
+        assertEquals(
+            calculatedExtLoss.toDouble(),
+            vm.uiState.value.input.pcuInput.ductworkAndDischargeLossPa,
+            0.5
+        )
+        assertEquals(
+            calculatedExtLoss,
+            vm.uiState.value.bundle.pcuResult.ductworkAndDischargeLossPa
+        )
+
+        vm.applyOptimumSpigotVelocity()
+        assertEquals(
+            vm.uiState.value.bundle.spigotCalcResult!!.optimumSpigotVelocityMs,
+            vm.uiState.value.spigotCalcConfig.targetSpigotVelocityMs,
+            0.01
+        )
+    }
+
+    @Test
+    fun `bidirectional duct sizing clamps velocity below grease code floor and logs user interventions`() {
+        val vm = HoodCalculatorViewModel()
+        // Force a manual velocity below grease transport minimum (e.g. 1.5 m/s) -> must clamp to code min (≥ 5.5 m/s)
+        vm.updateDuctSizerConfig(targetVelocityMs = 1.5)
+        val clampedState = vm.uiState.value
+        val dsClamped = clampedState.bundle.ductSizerResult!!
+        assertTrue(
+            "Grease velocity must never fall below code minimum",
+            clampedState.ductSizerConfig.targetVelocityMs >= dsClamped.codeMinVelocityMs - 0.01
+        )
+        assertTrue(clampedState.userInterventions.any { it.isCodeClamped && it.section == "Duct Sizing" })
+
+        // Now reverse-drive by manually oversizing circular diameter -> code floor resizes/maintains velocity ≥ codeMin
+        vm.updateDuctSizerManualDimensions(
+            preferredShape = DuctShape.CIRCULAR,
+            circularDiaMm = 1800
+        )
+        val reversedState = vm.uiState.value
+        val dsReversed = reversedState.bundle.ductSizerResult!!
+        assertTrue(
+            "Actual circular velocity (${dsReversed.circularVelocityMs}) must remain ≥ code min (${dsReversed.codeMinVelocityMs})",
+            dsReversed.circularVelocityMs >= dsReversed.codeMinVelocityMs - 0.15
+        )
+        assertTrue(reversedState.userInterventions.any { it.parameterLabel == "Manual Duct Dimensions" })
+
+        // Thermal Plume CFD populates zones with valid max >= min velocities and temps
+        val cfd = reversedState.bundle.thermalPlumeCfd!!
+        assertTrue(cfd.zones.isNotEmpty())
+        assertTrue(cfd.maxPlumeVelocityMs >= cfd.minPlumeVelocityMs)
+        assertTrue(cfd.maxPlumeTempC >= cfd.minPlumeTempC)
+        assertTrue(cfd.totalConvectiveLoadKw > 0.0)
+
+        // Discarding resets interventions and restores clean baseline
+        vm.discardAndResetToDefaults()
+        assertTrue(vm.uiState.value.userInterventions.isEmpty())
+    }
+
+    @Test
+    fun `edition switching layout view modes and white black gold theme behave properly`() {
+        val vm = HoodCalculatorViewModel()
+        vm.selectThemeSkin(com.example.ui.theme.AppThemeSkin.WHITE_BLACK_GOLD)
+        assertEquals(com.example.ui.theme.AppThemeSkin.WHITE_BLACK_GOLD, vm.uiState.value.themeSkin)
+
+        vm.setWorkspaceViewMode(com.example.domain.WorkspaceViewMode.PAGED_SLIDING)
+        assertEquals(com.example.domain.WorkspaceViewMode.PAGED_SLIDING, vm.uiState.value.workspaceViewMode)
+
+        // Switch to USER mode while on PROJECT tab -> automatically redirects away from consultant-only PROJECT tab
+        vm.selectTab(AppTab.PROJECT)
+        assertEquals(AppTab.PROJECT, vm.uiState.value.selectedTab)
+        vm.setExperienceMode(com.example.domain.AppExperienceMode.USER)
+        assertEquals(com.example.domain.AppExperienceMode.USER, vm.uiState.value.experienceMode)
+        assertEquals(AppTab.STUDIO, vm.uiState.value.selectedTab)
+
+        // Attempt to select CODEX in USER mode stays in STUDIO
+        vm.selectTab(AppTab.CODEX)
+        assertEquals(AppTab.STUDIO, vm.uiState.value.selectedTab)
+
+        // Switch back to CONSULTANT unlocks PROJECT and CODEX
+        vm.setExperienceMode(com.example.domain.AppExperienceMode.CONSULTANT)
+        vm.selectTab(AppTab.CODEX)
+        assertEquals(AppTab.CODEX, vm.uiState.value.selectedTab)
+    }
+
+    @Test
+    fun `open sides method auto syncs duct dimensions and royal pearl white theme updates`() {
+        val vm = HoodCalculatorViewModel()
+        vm.selectThemeSkin(com.example.ui.theme.AppThemeSkin.ROYAL_PEARL_WHITE_GOLD)
+        assertEquals(com.example.ui.theme.AppThemeSkin.ROYAL_PEARL_WHITE_GOLD, vm.uiState.value.themeSkin)
+
+        val singleFlow: Double
+        vm.selectOpenSidesMethod(com.example.domain.HoodOpenSidesMethod.SINGLE_SIDE_OPEN)
+        singleFlow = vm.uiState.value.bundle.primaryResult.flowM3PerHour
+        val singleDuctArea = vm.uiState.value.bundle.primaryResult.ductAreaM2
+
+        vm.selectOpenSidesMethod(com.example.domain.HoodOpenSidesMethod.ALL_FOUR_SIDES_OPEN)
+        val fourFlow = vm.uiState.value.bundle.primaryResult.flowM3PerHour
+        val fourDuctArea = vm.uiState.value.bundle.primaryResult.ductAreaM2
+        val sizedRes = vm.uiState.value.bundle.ductSizerResult!!
+
+        assertTrue("4-sides open must increase extraction airflow", fourFlow > singleFlow)
+        assertTrue("Auto duct sizing must enlarge duct area as airflow rises", fourDuctArea >= singleDuctArea)
+        assertEquals(sizedRes.recommendedRectWidthMm.toDouble(), vm.uiState.value.input.ductWidthMm, 0.1)
+        assertEquals(sizedRes.recommendedRectHeightMm.toDouble(), vm.uiState.value.input.ductHeightMm, 0.1)
+    }
 }
+
 

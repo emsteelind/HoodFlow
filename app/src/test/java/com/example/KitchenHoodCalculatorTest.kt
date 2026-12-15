@@ -212,7 +212,7 @@ class KitchenHoodCalculatorTest {
         assertTrue(CREATOR_SAFETY_DISCLAIMER.contains("Authority Having Jurisdiction"))
         assertEquals(3, GENERAL_REPORT_NOTES.size)
         assertEquals(
-            "Please use the print functionality of the web browser to print this page.",
+            "Use the Project Hub Print PDF, Export PDF, or Export Excel (.xlsx) controls to generate print-ready engineering documentation.",
             GENERAL_REPORT_NOTES[0]
         )
         assertTrue(
@@ -403,7 +403,7 @@ class KitchenHoodCalculatorTest {
         assertTrue(spigots.exhaustRectWidthMm >= 150)
         assertTrue(spigots.exhaustRectHeightMm >= 150)
         assertTrue(spigots.exhaustRectVelocityMs > 0.0)
-        assertEquals(7.0, spigots.optimumExhaustSpigotVelocityMs, 0.01)
+        assertEquals(6.5, spigots.optimumExhaustSpigotVelocityMs, 0.01)
         assertEquals(8.5, spigots.maxMainExhaustDuctVelocityMs, 0.01)
         assertTrue(spigots.exhaustHoodDimensionFitOk)
 
@@ -1287,38 +1287,172 @@ class KitchenHoodCalculatorTest {
     }
 
     @Test
-    fun `self contained web app generator builds single-file responsive html with auto mobile and computer layouts`() {
-        val bundle = KitchenHoodCalculator.calculateAll(
+    fun `duct size calculator velocity selector resizes ducts and optimum spigot velocity adapts to duty and codes`() {
+        val baseBundle = KitchenHoodCalculator.calculateAll(
             HoodCalculationInput(
-                projectName = "Grand Palace Hotel Kitchen",
-                clientName = "Royal Hospitality",
-                hoodType = HoodType.VENTLESS_RECIRCULATING,
-                fuelType = FuelType.ELECTRIC,
-                useApplianceSchedule = false,
-                manualTotalKw = 28.0
+                hoodType = HoodType.WALL_CANOPY,
+                duty = CookingDuty.MEDIUM,
+                fuelType = FuelType.GAS
             )
         )
-        val out = java.io.ByteArrayOutputStream()
-        com.example.report.webapp.SelfContainedWebAppGenerator.writeHtmlToStream(
-            bundle = bundle,
-            outputStream = out,
-            themeSkin = com.example.ui.theme.AppThemeSkin.EMERALD_BRASS
-        )
-        val html = out.toString(Charsets.UTF_8.name())
 
-        assertTrue(html.startsWith("<!DOCTYPE html>"))
-        assertTrue(html.contains("@media (min-width: 900px)"))
-        assertTrue(html.contains("window.setViewportMode"))
-        assertTrue(html.contains("force-desktop"))
-        assertTrue(html.contains("force-mobile"))
-        assertTrue(html.contains("Grand Palace Hotel Kitchen"))
-        assertTrue(html.contains("VENTLESS_RECIRCULATING"))
-        assertTrue(html.contains("OUTDOOR_PATIO"))
-        assertTrue(html.contains("UL 300"))
-        assertTrue(html.contains("UNITED_STATES"))
-        assertTrue(html.contains("GCC"))
-        assertFalse("Must have zero external CDN scripts", html.contains("<script src=\"http"))
-        assertFalse("Must have zero external CDN stylesheets", html.contains("<link rel=\"stylesheet\" href=\"http"))
+        val lowVel = com.example.domain.EngineeringToolsCalculator.enrichBundle(
+            baseBundle = baseBundle,
+            ductSizerConfig = com.example.domain.DuctSizerConfig(
+                useActiveHoodFlow = false,
+                customAirflowM3h = 6000.0,
+                targetVelocityMs = 5.0
+            )
+        ).ductSizerResult!!
+
+        val highVel = com.example.domain.EngineeringToolsCalculator.enrichBundle(
+            baseBundle = baseBundle,
+            ductSizerConfig = com.example.domain.DuctSizerConfig(
+                useActiveHoodFlow = false,
+                customAirflowM3h = 6000.0,
+                targetVelocityMs = 10.0
+            )
+        ).ductSizerResult!!
+
+        assertTrue("Lower velocity must produce larger circular duct", lowVel.recommendedCircularDiameterMm > highVel.recommendedCircularDiameterMm)
+        assertTrue("Lower velocity must produce wider rectangular duct", lowVel.recommendedRectWidthMm > highVel.recommendedRectWidthMm)
+        assertTrue("Higher velocity must produce higher friction loss Pa/m", highVel.frictionLossPaPerM > lowVel.frictionLossPaPerM)
+        assertEquals(6000.0 / 3.6, lowVel.designFlowLs, 0.5)
+
+        val condensateSpigot = KitchenHoodCalculator.calculateAll(
+            HoodCalculationInput(
+                hoodType = HoodType.CONDENSATE_HOOD,
+                appliances = listOf(dw172EquipmentCatalogue().first { it.isDishwasherEquipment }),
+                duty = CookingDuty.LIGHT,
+                fuelType = FuelType.ELECTRIC
+            )
+        ).spigotSizing
+        assertEquals(5.5, condensateSpigot.optimumExhaustSpigotVelocityMs, 0.01)
+
+        val solidFuelSpigot = KitchenHoodCalculator.calculateAll(
+            HoodCalculationInput(
+                hoodType = HoodType.WALL_CANOPY,
+                fuelType = FuelType.SOLID_FUEL,
+                duty = CookingDuty.EXTRA_HEAVY
+            )
+        ).spigotSizing
+        assertEquals(8.0, solidFuelSpigot.optimumExhaustSpigotVelocityMs, 0.01)
+
+        val openKitchenSpigot = KitchenHoodCalculator.calculateAll(
+            HoodCalculationInput(
+                kitchenLayout = KitchenLayoutType.OPEN_KITCHEN,
+                duty = CookingDuty.MEDIUM,
+                fuelType = FuelType.GAS
+            )
+        ).spigotSizing
+        assertEquals(6.5, openKitchenSpigot.optimumExhaustSpigotVelocityMs, 0.01)
+    }
+
+    @Test
+    fun `pressure drop calculator computes darcy-weisbach losses and boh vs open kitchen balance exports to excel`() {
+        val bohBundle = KitchenHoodCalculator.calculateAll(
+            HoodCalculationInput(
+                kitchenLayout = KitchenLayoutType.BACK_OF_HOUSE,
+                makeUpAirRatio = 0.85,
+                supplyThroughHood = true
+            )
+        )
+        assertEquals(15, bohBundle.supplyAirResult.negativePressurePct)
+        assertTrue(bohBundle.supplyAirResult.isBohNegativePressure15Compliant)
+        assertTrue(bohBundle.supplyAirResult.airflowBalanceHeadline.contains("15%"))
+
+        val pdShort = com.example.domain.EngineeringToolsCalculator.calculatePressureDrop(
+            bundle = bohBundle,
+            config = com.example.domain.PressureDropConfig(straightDuctLengthM = 12.0, elbows90Count = 1)
+        )
+        val pdLong = com.example.domain.EngineeringToolsCalculator.calculatePressureDrop(
+            bundle = bohBundle,
+            config = com.example.domain.PressureDropConfig(straightDuctLengthM = 48.0, elbows90Count = 6)
+        )
+        assertTrue(pdLong.totalExternalDuctAndFittingsPa > pdShort.totalExternalDuctAndFittingsPa)
+        assertEquals(
+            pdLong.totalExternalDuctAndFittingsPa + pdLong.hoodAndFilterDropPa,
+            pdLong.calculatedFanEspPa
+        )
+        assertEquals(
+            pdLong.calculatedFanEspPa + pdLong.pcuInternalDropPa,
+            pdLong.calculatedFanTspPa
+        )
+        assertTrue(pdLong.breakdownLines.isNotEmpty())
+
+        val openBundle = com.example.domain.EngineeringToolsCalculator.enrichBundle(
+            baseBundle = KitchenHoodCalculator.calculateAll(
+                HoodCalculationInput(
+                    kitchenLayout = KitchenLayoutType.OPEN_KITCHEN,
+                    makeUpAirRatio = 0.90,
+                    supplyThroughHood = true
+                )
+            )
+        )
+        assertEquals(60, openBundle.supplyAirResult.recommendedWorkAreaSupplyPct)
+        assertEquals(40, openBundle.supplyAirResult.recommendedDiningTransferAirPct)
+        assertTrue(openBundle.supplyAirResult.airflowBalanceGuidance.contains("odor", ignoreCase = true))
+
+        val out = java.io.ByteArrayOutputStream()
+        com.example.report.ExcelWorkbookGenerator.writeWorkbookToStream(openBundle, out)
+        val entries = mutableMapOf<String, String>()
+        java.util.zip.ZipInputStream(java.io.ByteArrayInputStream(out.toByteArray())).use { zin ->
+            var entry = zin.nextEntry
+            while (entry != null) {
+                entries[entry.name] = zin.readBytes().toString(Charsets.UTF_8)
+                zin.closeEntry()
+                entry = zin.nextEntry
+            }
+        }
+        val sheet3 = entries.getValue("xl/worksheets/sheet3.xml")
+        assertTrue(sheet3.contains("PRESSURE DROP CALCULATOR"))
+        assertTrue(sheet3.contains("Required Hood Exhaust Flow"))
+        assertTrue(sheet3.contains("Optimum Velocities"))
+        assertTrue(sheet3.contains("Hood Supply:"))
+    }
+
+    @Test
+    fun `hood open sides method scales airflow, open perimeter, and thermal cfd exposure`() {
+        val singleSide = com.example.domain.EngineeringToolsCalculator.enrichBundle(
+            KitchenHoodCalculator.calculateAll(
+                HoodCalculationInput(
+                    hoodType = HoodType.WALL_CANOPY,
+                    openSidesMethod = com.example.domain.HoodOpenSidesMethod.SINGLE_SIDE_OPEN,
+                    useApplianceSchedule = false,
+                    manualTotalKw = 40.0
+                )
+            )
+        )
+        val bothSides = com.example.domain.EngineeringToolsCalculator.enrichBundle(
+            KitchenHoodCalculator.calculateAll(
+                HoodCalculationInput(
+                    hoodType = HoodType.WALL_CANOPY,
+                    openSidesMethod = com.example.domain.HoodOpenSidesMethod.BOTH_SIDES_OPEN,
+                    useApplianceSchedule = false,
+                    manualTotalKw = 40.0
+                )
+            )
+        )
+        val fourSides = com.example.domain.EngineeringToolsCalculator.enrichBundle(
+            KitchenHoodCalculator.calculateAll(
+                HoodCalculationInput(
+                    hoodType = HoodType.WALL_CANOPY,
+                    openSidesMethod = com.example.domain.HoodOpenSidesMethod.ALL_FOUR_SIDES_OPEN,
+                    useApplianceSchedule = false,
+                    manualTotalKw = 40.0
+                )
+            )
+        )
+
+        assertEquals(1, singleSide.installationGeometry.openSidesCount)
+        assertEquals(2, bothSides.installationGeometry.openSidesCount)
+        assertEquals(4, fourSides.installationGeometry.openSidesCount)
+
+        assertTrue(bothSides.primaryResult.openPerimeterM > singleSide.primaryResult.openPerimeterM)
+        assertTrue(fourSides.primaryResult.flowM3PerHour > bothSides.primaryResult.flowM3PerHour)
+        assertTrue(bothSides.primaryResult.flowM3PerHour > singleSide.primaryResult.flowM3PerHour)
+        assertEquals(4, fourSides.thermalPlumeCfd!!.openSidesCount)
+        assertTrue(fourSides.thermalPlumeCfd!!.openSidesFactor > singleSide.thermalPlumeCfd!!.openSidesFactor)
     }
 }
 

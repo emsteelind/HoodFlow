@@ -1,6 +1,20 @@
 package com.example.ui
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.example.data.auth.AssignedUserRecord
+import com.example.data.auth.AuthMode
+import com.example.data.auth.AuthRepository
+import com.example.data.auth.AuthSession
+import com.example.data.auth.PendingAccessRequest
+import com.example.data.local.AppPreferencesRepository
+import com.example.data.local.AppPreferencesSnapshot
+import com.example.data.local.ProjectRepository
+import com.example.data.local.ProjectSnapshotPayload
+import com.example.data.local.SavedProjectEntity
+import com.example.domain.AppExperienceMode
 import com.example.domain.CalculationStandard
 import com.example.domain.CarbonFilterType
 import com.example.domain.CookingDuty
@@ -8,8 +22,11 @@ import com.example.domain.CountryJurisdiction
 import com.example.domain.DcvTechnology
 import com.example.domain.DimensionUnitSystem
 import com.example.domain.DropRodSize
+import com.example.domain.DuctMaterialType
 import com.example.domain.DuctShape
 import com.example.domain.DuctSizerConfig
+import com.example.domain.DuctSizingDriver
+import com.example.domain.DuctTerminationType
 import com.example.domain.EngineeringToolsCalculator
 import com.example.domain.FacilitySector
 import com.example.domain.FahuSupplyArchitecture
@@ -18,6 +35,7 @@ import com.example.domain.FullCalculationBundle
 import com.example.domain.GreaseFilterConfig
 import com.example.domain.HangingLoadConfig
 import com.example.domain.HoodCalculationInput
+import com.example.domain.HoodOpenSidesMethod
 import com.example.domain.HoodTreatmentOption
 import com.example.domain.HoodType
 import com.example.domain.KitchenAppliance
@@ -28,18 +46,25 @@ import com.example.domain.KitchenUnitSpec
 import com.example.domain.MultiKitchenProjectConfig
 import com.example.domain.PcuFanType
 import com.example.domain.PreFilterType
+import com.example.domain.PressureDropConfig
 import com.example.domain.ReportDetailLevel
 import com.example.domain.ReportSectionSelection
 import com.example.domain.SeismicZoneCategory
 import com.example.domain.SpigotCalculatorConfig
 import com.example.domain.SupplyAirDeliveryMethod
 import com.example.domain.Ul1046GreaseFilterType
+import com.example.domain.UserInterventionNote
+import com.example.domain.WorkspaceViewMode
 import com.example.domain.dw172EquipmentCatalogue
 import com.example.ui.theme.AppThemeSkin
+import java.util.Locale
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 
 enum class AppTab(val label: String, val shortLabel: String) {
     PROJECT("Project Hub", "Project"),
@@ -61,6 +86,8 @@ private fun initialFullBundle(): FullCalculationBundle {
 data class HoodCalculatorUiState(
     val selectedTab: AppTab = AppTab.PROJECT,
     val themeSkin: AppThemeSkin = AppThemeSkin.ROYAL_NAVY_GOLD,
+    val experienceMode: AppExperienceMode = AppExperienceMode.CONSULTANT,
+    val workspaceViewMode: WorkspaceViewMode = WorkspaceViewMode.SCROLL_DOWN,
     val showComparisonInStudio: Boolean = false,
     val studioFocusComparison: Boolean = false,
     val reportSectionSelection: ReportSectionSelection = ReportSectionSelection(),
@@ -70,26 +97,158 @@ data class HoodCalculatorUiState(
     val ductSizerConfig: DuctSizerConfig = DuctSizerConfig(),
     val spigotCalcConfig: SpigotCalculatorConfig = SpigotCalculatorConfig(),
     val hangingLoadConfig: HangingLoadConfig = HangingLoadConfig(),
+    val pressureDropConfig: PressureDropConfig = PressureDropConfig(),
     val reportDetailLevel: ReportDetailLevel = ReportDetailLevel.DETAILED,
     val gpsDetectionLabel: String = "Manual / Default Jurisdiction",
     val isCountryGpsAutoSelected: Boolean = false,
     val bundle: FullCalculationBundle = initialFullBundle(),
+    val activeSavedProjectId: String? = null,
+    val savedProjects: List<SavedProjectEntity> = emptyList(),
+    val hasUnsavedChanges: Boolean = false,
+    val userInterventions: List<UserInterventionNote> = emptyList(),
+    val authSession: AuthSession = AuthSession(),
+    val assignedUsers: List<AssignedUserRecord> = emptyList(),
+    val pendingAccessRequests: List<PendingAccessRequest> = emptyList(),
+    val offlineSuperUsername: String = AppPreferencesSnapshot.DEFAULT_SUPER_USER,
+    val hasCustomSuperPin: Boolean = false,
+    val isAuthLoading: Boolean = false,
     val isExportingPdf: Boolean = false,
     val isExportingExcel: Boolean = false,
     val statusMessage: String? = null
 )
 
-class HoodCalculatorViewModel : ViewModel() {
+class HoodCalculatorViewModel(
+    private val projectRepository: ProjectRepository? = null,
+    private val prefsRepository: AppPreferencesRepository? = null,
+    private val authRepository: AuthRepository? = null
+) : ViewModel() {
 
     private val _uiState = MutableStateFlow(HoodCalculatorUiState())
     val uiState: StateFlow<HoodCalculatorUiState> = _uiState.asStateFlow()
 
+    private var silentOwnerSyncJob: Job? = null
+
+    init {
+        if (projectRepository != null) {
+            viewModelScope.launch {
+                projectRepository.observeSavedProjects().collect { list ->
+                    _uiState.update { it.copy(savedProjects = list) }
+                }
+            }
+        }
+        if (prefsRepository != null) {
+            viewModelScope.launch {
+                prefsRepository.preferencesFlow.collect { prefs ->
+                    _uiState.update { current ->
+                        // Owner-assigned role overrides stored preference for non-privileged online users
+                        val lockedExpMode = if (current.authSession.isAuthorizedOnline &&
+                            !current.authSession.isSuperUser &&
+                            current.authSession.assignedRole != null
+                        ) {
+                            current.authSession.assignedRole
+                        } else {
+                            prefs.experienceMode
+                        }
+                        val nextTab = if (lockedExpMode == AppExperienceMode.USER &&
+                            current.selectedTab !in listOf(AppTab.STUDIO, AppTab.SCOPE_DCV, AppTab.ABOUT)
+                        ) {
+                            AppTab.STUDIO
+                        } else {
+                            current.selectedTab
+                        }
+                        current.copy(
+                            themeSkin = prefs.themeSkin,
+                            experienceMode = lockedExpMode,
+                            workspaceViewMode = prefs.workspaceViewMode,
+                            selectedTab = nextTab,
+                            offlineSuperUsername = prefs.offlineSuperUsername,
+                            hasCustomSuperPin = prefs.hasCustomSuperPin
+                        )
+                    }
+                }
+            }
+        }
+        if (authRepository != null) {
+            viewModelScope.launch {
+                authRepository.restoreOnlineSessionIfSignedIn().onSuccess { session ->
+                    _uiState.update { current ->
+                        val resolvedMode = when {
+                            session.isAuthorizedOnline && session.assignedRole != null -> session.assignedRole
+                            else -> current.experienceMode
+                        }
+                        val nextTab = if (resolvedMode == AppExperienceMode.USER &&
+                            current.selectedTab !in listOf(AppTab.STUDIO, AppTab.SCOPE_DCV, AppTab.ABOUT)
+                        ) {
+                            AppTab.STUDIO
+                        } else {
+                            current.selectedTab
+                        }
+                        current.copy(
+                            authSession = session,
+                            experienceMode = resolvedMode,
+                            selectedTab = nextTab
+                        )
+                    }
+                    if (session.mode == AuthMode.ONLINE_ADMIN) {
+                        refreshAssignedUsersAllowlist()
+                        refreshPendingAccessRequests()
+                    }
+                    if (session.canEnterWorkspace && session.isAuthorizedOnline) {
+                        projectRepository?.syncFromCloudToLocal()
+                    }
+                }
+            }
+        }
+    }
+
     fun selectTab(tab: AppTab) {
-        _uiState.update { it.copy(selectedTab = tab) }
+        _uiState.update { current ->
+            val resolvedTab = if (current.experienceMode == AppExperienceMode.USER &&
+                tab in listOf(AppTab.PROJECT, AppTab.CODEX)
+            ) {
+                AppTab.STUDIO
+            } else {
+                tab
+            }
+            current.copy(selectedTab = resolvedTab)
+        }
     }
 
     fun selectThemeSkin(skin: AppThemeSkin) {
         _uiState.update { it.copy(themeSkin = skin) }
+        if (prefsRepository != null) {
+            viewModelScope.launch { prefsRepository.saveThemeSkin(skin) }
+        }
+    }
+
+    fun setExperienceMode(mode: AppExperienceMode) {
+        val currentSession = _uiState.value.authSession
+        if (authRepository != null && !currentSession.isSuperUser) {
+            setStatusMessage("Edition mode (User vs Consultant) is locked and assigned by the app owner.")
+            return
+        }
+        _uiState.update { current ->
+            val nextTab = when {
+                mode == AppExperienceMode.USER && current.selectedTab in listOf(AppTab.PROJECT, AppTab.CODEX) ->
+                    AppTab.STUDIO
+                else -> current.selectedTab
+            }
+            current.copy(
+                experienceMode = mode,
+                selectedTab = nextTab,
+                showComparisonInStudio = if (mode == AppExperienceMode.USER) false else current.showComparisonInStudio
+            )
+        }
+        if (prefsRepository != null) {
+            viewModelScope.launch { prefsRepository.saveExperienceMode(mode) }
+        }
+    }
+
+    fun setWorkspaceViewMode(mode: WorkspaceViewMode) {
+        _uiState.update { it.copy(workspaceViewMode = mode) }
+        if (prefsRepository != null) {
+            viewModelScope.launch { prefsRepository.saveWorkspaceViewMode(mode) }
+        }
     }
 
     fun setShowComparisonInStudio(show: Boolean) {
@@ -111,7 +270,7 @@ class HoodCalculatorViewModel : ViewModel() {
     }
 
     fun updateReportSectionSelection(transform: (ReportSectionSelection) -> ReportSectionSelection) {
-        _uiState.update { it.copy(reportSectionSelection = transform(it.reportSectionSelection)) }
+        _uiState.update { it.copy(reportSectionSelection = transform(it.reportSectionSelection), hasUnsavedChanges = true) }
     }
 
     fun applyDetectedCountryFromGps(
@@ -129,21 +288,13 @@ class HoodCalculatorViewModel : ViewModel() {
                 updatedInput,
                 replaceActiveHood = true
             )
-            val baseBundle = KitchenHoodCalculator.calculateAll(updatedInput)
-            val enriched = EngineeringToolsCalculator.enrichBundle(
-                baseBundle = baseBundle,
-                greaseFilterConfig = current.greaseFilterConfig,
-                ductSizerConfig = current.ductSizerConfig,
-                spigotCalcConfig = current.spigotCalcConfig,
-                hangingLoadConfig = current.hangingLoadConfig,
-                multiKitchenConfig = syncedMulti
-            )
-            current.copy(
-                input = updatedInput,
-                multiKitchenConfig = syncedMulti,
-                gpsDetectionLabel = sourceLabel,
-                isCountryGpsAutoSelected = detectedFromGps,
-                bundle = enriched
+            rebuildStateWithMultiKitchen(
+                baseState = current.copy(
+                    gpsDetectionLabel = sourceLabel,
+                    isCountryGpsAutoSelected = detectedFromGps
+                ),
+                activeInput = updatedInput,
+                multiConfig = syncedMulti
             )
         }
     }
@@ -159,20 +310,13 @@ class HoodCalculatorViewModel : ViewModel() {
                 updatedInput,
                 replaceActiveHood = true
             )
-            val enriched = EngineeringToolsCalculator.enrichBundle(
-                baseBundle = KitchenHoodCalculator.calculateAll(updatedInput),
-                greaseFilterConfig = current.greaseFilterConfig,
-                ductSizerConfig = current.ductSizerConfig,
-                spigotCalcConfig = current.spigotCalcConfig,
-                hangingLoadConfig = current.hangingLoadConfig,
-                multiKitchenConfig = syncedMulti
-            )
-            current.copy(
-                input = updatedInput,
-                multiKitchenConfig = syncedMulti,
-                gpsDetectionLabel = "Manual Selection (${jurisdiction.shortCode})",
-                isCountryGpsAutoSelected = false,
-                bundle = enriched
+            rebuildStateWithMultiKitchen(
+                baseState = current.copy(
+                    gpsDetectionLabel = "Manual Selection (${jurisdiction.shortCode})",
+                    isCountryGpsAutoSelected = false
+                ),
+                activeInput = updatedInput,
+                multiConfig = syncedMulti
             )
         }
     }
@@ -309,6 +453,10 @@ class HoodCalculatorViewModel : ViewModel() {
         }
     }
 
+    fun selectOpenSidesMethod(method: HoodOpenSidesMethod) {
+        updateInput { it.copy(openSidesMethod = method) }
+    }
+
     fun setAutoSizeHoodFromEquipment(autoSize: Boolean) {
         updateInput { current ->
             if (autoSize) {
@@ -322,6 +470,15 @@ class HoodCalculatorViewModel : ViewModel() {
                     overhangM = eff.overhangM
                 )
             }
+        }
+        if (!autoSize) {
+            recordIntervention(
+                section = "Hood Geometry",
+                parameterLabel = "Auto-Size From Equipment",
+                previousValue = "Auto-Sized",
+                newValue = "Manual Override",
+                impact = "Hood L × D × Overhang decoupled from appliance schedule footprint."
+            )
         }
     }
 
@@ -451,11 +608,29 @@ class HoodCalculatorViewModel : ViewModel() {
     }
 
     fun updateHoodLengthM(lengthM: Double) {
-        updateInput { it.copy(autoSizeHoodFromEquipment = false, hoodLengthM = lengthM.coerceIn(0.6, 20.0)) }
+        val prev = _uiState.value.bundle.effectiveInput.hoodLengthM
+        val clamped = lengthM.coerceIn(0.6, 20.0)
+        updateInput { it.copy(autoSizeHoodFromEquipment = false, hoodLengthM = clamped) }
+        recordIntervention(
+            section = "Hood Geometry",
+            parameterLabel = "Manual Hood Length",
+            previousValue = "${String.format(Locale.US, "%.2f", prev)} m",
+            newValue = "${String.format(Locale.US, "%.2f", clamped)} m",
+            impact = "Exhaust capture area, filter bank count & plume flow updated for manual length."
+        )
     }
 
     fun updateHoodDepthM(depthM: Double) {
-        updateInput { it.copy(autoSizeHoodFromEquipment = false, hoodDepthM = depthM.coerceIn(0.5, 5.0)) }
+        val prev = _uiState.value.bundle.effectiveInput.hoodDepthM
+        val clamped = depthM.coerceIn(0.5, 5.0)
+        updateInput { it.copy(autoSizeHoodFromEquipment = false, hoodDepthM = clamped) }
+        recordIntervention(
+            section = "Hood Geometry",
+            parameterLabel = "Manual Hood Depth",
+            previousValue = "${String.format(Locale.US, "%.2f", prev)} m",
+            newValue = "${String.format(Locale.US, "%.2f", clamped)} m",
+            impact = "Canopy overhang & face velocity recalculated for manual depth."
+        )
     }
 
     fun updateVentilatedCeilingHeightM(heightM: Double) {
@@ -503,7 +678,16 @@ class HoodCalculatorViewModel : ViewModel() {
     }
 
     fun updateOverhangM(overhangM: Double) {
-        updateInput { it.copy(autoSizeHoodFromEquipment = false, overhangM = overhangM.coerceIn(0.0, 0.6)) }
+        val prev = _uiState.value.bundle.effectiveInput.overhangM
+        val clamped = overhangM.coerceIn(0.0, 0.6)
+        updateInput { it.copy(autoSizeHoodFromEquipment = false, overhangM = clamped) }
+        recordIntervention(
+            section = "Hood Geometry",
+            parameterLabel = "Manual Hood Overhang",
+            previousValue = "${(prev * 1000).toInt()} mm",
+            newValue = "${(clamped * 1000).toInt()} mm",
+            impact = "Canopy skirt containment perimeter and ASTM/DW172 capture area recalculated."
+        )
     }
 
     fun setUseApplianceSchedule(useSchedule: Boolean) {
@@ -513,11 +697,29 @@ class HoodCalculatorViewModel : ViewModel() {
     }
 
     fun updateManualTotalKw(kw: Double) {
-        updateInput { it.copy(manualTotalKw = kw.coerceIn(1.0, 1000.0)) }
+        val prev = _uiState.value.input.manualTotalKw
+        val clamped = kw.coerceIn(1.0, 1000.0)
+        updateInput { it.copy(manualTotalKw = clamped) }
+        recordIntervention(
+            section = "Equipment & Load",
+            parameterLabel = "Manual Total Load (kW)",
+            previousValue = "${String.format(Locale.US, "%.1f", prev)} kW",
+            newValue = "${String.format(Locale.US, "%.1f", clamped)} kW",
+            impact = "Convective plume load Q_c and Thermal CFD heat flux recalculated manually."
+        )
     }
 
     fun updateSimultaneityFactor(factor: Double) {
-        updateInput { it.copy(simultaneityFactor = factor.coerceIn(0.3, 1.0)) }
+        val prev = _uiState.value.input.simultaneityFactor
+        val clamped = factor.coerceIn(0.3, 1.0)
+        updateInput { it.copy(simultaneityFactor = clamped) }
+        recordIntervention(
+            section = "Equipment & Load",
+            parameterLabel = "Diversity / Simultaneity Factor",
+            previousValue = "${(prev * 100).toInt()}%",
+            newValue = "${(clamped * 100).toInt()}%",
+            impact = "Adjusted concurrent active cooking thermal load for DW/172 & VDI 2052."
+        )
     }
 
     fun addAppliance(preset: KitchenAppliance) {
@@ -542,6 +744,7 @@ class HoodCalculatorViewModel : ViewModel() {
         airflowCoefficient: Double? = null,
         highPressureSteam: Boolean? = null
     ) {
+        val prevItem = _uiState.value.input.appliances.firstOrNull { it.id == id }
         updateInput { current ->
             val updated = current.appliances.map { item ->
                 if (item.id == id) {
@@ -564,6 +767,26 @@ class HoodCalculatorViewModel : ViewModel() {
                 }
             }
             deriveEquipmentAggregates(current.copy(appliances = updated))
+        }
+        if (prevItem != null && (airflowCoefficient != null || powerKw != null)) {
+            if (airflowCoefficient != null) {
+                recordIntervention(
+                    section = "Equipment Schedule",
+                    parameterLabel = "${prevItem.name} Coeff",
+                    previousValue = "×${String.format(Locale.US, "%.2f", prevItem.airflowCoefficient)}",
+                    newValue = "×${String.format(Locale.US, "%.2f", airflowCoefficient.coerceIn(1.0, 2.0))}",
+                    impact = "Appliance-specific extraction safety multiplier adjusted end-to-end."
+                )
+            }
+            if (powerKw != null) {
+                recordIntervention(
+                    section = "Equipment Schedule",
+                    parameterLabel = "${prevItem.name} Input kW",
+                    previousValue = "${String.format(Locale.US, "%.1f", prevItem.powerKw)} kW",
+                    newValue = "${String.format(Locale.US, "%.1f", powerKw.coerceIn(0.5, 250.0))} kW",
+                    impact = "Equipment heat load and downstream plume/PCU/duct sizing recalculated."
+                )
+            }
         }
     }
 
@@ -617,22 +840,38 @@ class HoodCalculatorViewModel : ViewModel() {
 
     fun selectDuctShape(shape: DuctShape) {
         updateInput { it.copy(ductShape = shape) }
+        _uiState.update { current ->
+            val nextCfg = current.ductSizerConfig.copy(preferredShape = shape)
+            rebuildStateWithMultiKitchen(current.copy(ductSizerConfig = nextCfg), current.input, current.multiKitchenConfig)
+        }
     }
 
     fun updateDuctWidthMm(widthMm: Double) {
-        updateInput { it.copy(ductWidthMm = widthMm.coerceIn(100.0, 3000.0)) }
+        val requested = widthMm.coerceIn(150.0, 2400.0).toInt()
+        updateDuctSizerManualDimensions(rectWidthMm = requested, preferredShape = DuctShape.RECTANGULAR)
     }
 
     fun updateDuctHeightMm(heightMm: Double) {
-        updateInput { it.copy(ductHeightMm = heightMm.coerceIn(100.0, 3000.0)) }
+        val requested = heightMm.coerceIn(150.0, 1400.0).toInt()
+        updateDuctSizerManualDimensions(rectHeightMm = requested, preferredShape = DuctShape.RECTANGULAR)
     }
 
     fun updateDuctDiameterMm(diameterMm: Double) {
-        updateInput { it.copy(ductDiameterMm = diameterMm.coerceIn(100.0, 2500.0)) }
+        val requested = diameterMm.coerceIn(150.0, 2000.0).toInt()
+        updateDuctSizerManualDimensions(circularDiaMm = requested, preferredShape = DuctShape.CIRCULAR)
     }
 
     fun updateMakeUpAirRatio(ratio: Double) {
-        updateInput { it.copy(makeUpAirRatio = ratio.coerceIn(0.5, 1.0)) }
+        val prev = _uiState.value.input.makeUpAirRatio
+        val clamped = ratio.coerceIn(0.5, 1.0)
+        updateInput { it.copy(makeUpAirRatio = clamped) }
+        recordIntervention(
+            section = "Supply & Negative Pressure",
+            parameterLabel = "Make-Up Air Ratio Override",
+            previousValue = "${(prev * 100).toInt()}%",
+            newValue = "${(clamped * 100).toInt()}%",
+            impact = "Room negative pressure balance altered (${100 - (clamped * 100).toInt()}% inward transfer)."
+        )
     }
 
     fun setDcvEnabled(enabled: Boolean) {
@@ -670,9 +909,18 @@ class HoodCalculatorViewModel : ViewModel() {
     }
 
     fun updatePcuManualTotalFlowM3h(flowM3h: Double) {
+        val prev = _uiState.value.bundle.pcuResult.totalExtractionFlowM3h
+        val clamped = flowM3h.coerceIn(500.0, 200000.0)
         updateInput {
-            it.copy(pcuInput = it.pcuInput.copy(manualTotalFlowM3h = flowM3h.coerceIn(500.0, 200000.0)))
+            it.copy(pcuInput = it.pcuInput.copy(autoTotalFlowFromHoods = false, manualTotalFlowM3h = clamped))
         }
+        recordIntervention(
+            section = "PCU Ecology Unit",
+            parameterLabel = "Manual PCU Total Flow",
+            previousValue = "${String.format(Locale.US, "%,.0f", prev)} m³/h",
+            newValue = "${String.format(Locale.US, "%,.0f", clamped)} m³/h",
+            impact = "PCU ESP cells, carbon canisters & fan motor power decoupled from active hood extract."
+        )
     }
 
     fun setPcuAutoExternalStatic(auto: Boolean) {
@@ -695,9 +943,18 @@ class HoodCalculatorViewModel : ViewModel() {
     }
 
     fun updatePcuManualExternalStaticPa(espPa: Double) {
+        val prev = _uiState.value.bundle.pcuResult.externalStaticPressurePa
+        val clamped = espPa.coerceIn(100.0, 3000.0)
         updateInput {
-            it.copy(pcuInput = it.pcuInput.copy(manualExternalStaticPressurePa = espPa.coerceIn(100.0, 3000.0)))
+            it.copy(pcuInput = it.pcuInput.copy(autoCalculateExternalStaticPressure = false, manualExternalStaticPressurePa = clamped))
         }
+        recordIntervention(
+            section = "PCU Ecology Unit",
+            parameterLabel = "Manual PCU External Static",
+            previousValue = "${prev} Pa",
+            newValue = "${clamped.toInt()} Pa",
+            impact = "PCU blower TSP & absorbed motor kW recalculated for manual ESP."
+        )
     }
 
     fun selectPcuPreFilter(type: PreFilterType) {
@@ -773,6 +1030,7 @@ class HoodCalculatorViewModel : ViewModel() {
                 projectNotes = projectNotes ?: current.projectNotes
             )
         }
+        scheduleSilentOwnerSync()
     }
 
     fun completeInitialProjectSetup(
@@ -835,12 +1093,14 @@ class HoodCalculatorViewModel : ViewModel() {
                 activeKitchenId = firstK.id,
                 activeHoodId = firstH.id
             )
+            val nextTab = if (current.experienceMode == AppExperienceMode.USER) AppTab.STUDIO else AppTab.STUDIO
             rebuildStateWithMultiKitchen(
-                baseState = current.copy(selectedTab = AppTab.STUDIO),
+                baseState = current.copy(selectedTab = nextTab),
                 activeInput = firstH.input,
                 multiConfig = nextMulti
             )
         }
+        scheduleSilentOwnerSync(immediate = true)
     }
 
     fun setKitchenCount(count: Int) {
@@ -1020,12 +1280,20 @@ class HoodCalculatorViewModel : ViewModel() {
     }
 
     fun setGreaseFilterModuleOverride(modules: Int?) {
+        val prev = _uiState.value.greaseFilterConfig.manualModuleCountOverride?.toString() ?: "Auto"
         _uiState.update { current ->
             val nextCfg = current.greaseFilterConfig.copy(
                 manualModuleCountOverride = modules?.coerceIn(1, 24)
             )
             rebuildStateWithMultiKitchen(current.copy(greaseFilterConfig = nextCfg), current.input, current.multiKitchenConfig)
         }
+        recordIntervention(
+            section = "Grease Filter Bank",
+            parameterLabel = "Filter Module Count",
+            previousValue = prev,
+            newValue = modules?.coerceIn(1, 24)?.toString() ?: "Auto",
+            impact = "Filter face velocity and clean/dirty plenum ΔP recalculated."
+        )
     }
 
     fun updateDuctSizerConfig(
@@ -1037,19 +1305,186 @@ class HoodCalculatorViewModel : ViewModel() {
         straightDuctRunM: Double? = null,
         equivalentFittingsCount: Int? = null
     ) {
+        var clampedByCode = false
+        var codeMinValue = 5.5
+        var prevVel = 7.6
+        var appliedVel = 7.6
+
         _uiState.update { current ->
+            val (codeMin, codeMax, isGrease) = EngineeringToolsCalculator.resolveCodeDuctVelocityLimits(current.input)
+            codeMinValue = codeMin
             val cfg = current.ductSizerConfig
+            prevVel = cfg.targetVelocityMs
+
+            val resolvedVel = if (targetVelocityMs != null) {
+                if (targetVelocityMs < codeMin - 0.01) clampedByCode = true
+                targetVelocityMs.coerceIn(codeMin, codeMax)
+            } else {
+                cfg.targetVelocityMs.coerceIn(codeMin, codeMax)
+            }
+            appliedVel = resolvedVel
+
+            val resolvedDriver = if (targetVelocityMs != null || maxRectHeightMm != null) {
+                DuctSizingDriver.BY_VELOCITY
+            } else {
+                cfg.sizingDriver
+            }
+
             val nextCfg = cfg.copy(
                 useActiveHoodFlow = useActiveHoodFlow ?: cfg.useActiveHoodFlow,
                 customAirflowM3h = customAirflowM3h?.coerceIn(200.0, 200000.0) ?: cfg.customAirflowM3h,
-                targetVelocityMs = targetVelocityMs?.coerceIn(2.54, 15.0) ?: cfg.targetVelocityMs,
+                targetVelocityMs = resolvedVel,
                 preferredShape = preferredShape ?: cfg.preferredShape,
                 maxRectHeightMm = maxRectHeightMm?.coerceIn(150, 1200) ?: cfg.maxRectHeightMm,
                 straightDuctRunM = straightDuctRunM?.coerceIn(1.0, 250.0) ?: cfg.straightDuctRunM,
-                equivalentFittingsCount = equivalentFittingsCount?.coerceIn(0, 25) ?: cfg.equivalentFittingsCount
+                equivalentFittingsCount = equivalentFittingsCount?.coerceIn(0, 25) ?: cfg.equivalentFittingsCount,
+                sizingDriver = resolvedDriver
             )
-            rebuildStateWithMultiKitchen(current.copy(ductSizerConfig = nextCfg), current.input, current.multiKitchenConfig)
+
+            val rebuilt = rebuildStateWithMultiKitchen(
+                current.copy(ductSizerConfig = nextCfg),
+                current.input,
+                current.multiKitchenConfig
+            )
+            // Keep active hood duct dimensions synchronized when sizing from velocity on active hood flow
+            val res = rebuilt.bundle.ductSizerResult
+            val syncedState = if (res != null && nextCfg.useActiveHoodFlow) {
+                val updatedHoodInput = rebuilt.input.copy(
+                    ductShape = nextCfg.preferredShape,
+                    ductWidthMm = res.recommendedRectWidthMm.toDouble(),
+                    ductHeightMm = res.recommendedRectHeightMm.toDouble(),
+                    ductDiameterMm = res.recommendedCircularDiameterMm.toDouble()
+                )
+                val syncedMulti = syncProjectGlobalsAcrossKitchens(rebuilt.multiKitchenConfig, updatedHoodInput, replaceActiveHood = true)
+                rebuildStateWithMultiKitchen(
+                    rebuilt.copy(
+                        ductSizerConfig = nextCfg.copy(
+                            manualRectWidthMm = res.recommendedRectWidthMm,
+                            manualRectHeightMm = res.recommendedRectHeightMm,
+                            manualCircularDiaMm = res.recommendedCircularDiameterMm
+                        )
+                    ),
+                    updatedHoodInput,
+                    syncedMulti
+                )
+            } else {
+                rebuilt
+            }
+
+            if (clampedByCode) {
+                syncedState.copy(
+                    statusMessage = "Code Velocity Floor Applied: ${if (isGrease) "Grease" else "Type II"} extraction requires ≥ ${String.format(Locale.US, "%.1f", codeMin)} m/s (ASHRAE 154 / DW/172 / NFPA 96)."
+                )
+            } else {
+                syncedState
+            }
         }
+
+        if (targetVelocityMs != null) {
+            val res = _uiState.value.bundle.ductSizerResult
+            val ductLabel = if (_uiState.value.ductSizerConfig.preferredShape == DuctShape.CIRCULAR) {
+                "Ø ${res?.recommendedCircularDiameterMm ?: 0} mm"
+            } else {
+                "${res?.recommendedRectWidthMm ?: 0}×${res?.recommendedRectHeightMm ?: 0} mm"
+            }
+            recordIntervention(
+                section = "Duct Sizing",
+                parameterLabel = "Exhaust Duct Velocity",
+                previousValue = "${String.format(Locale.US, "%.1f", prevVel)} m/s",
+                newValue = "${String.format(Locale.US, "%.1f", appliedVel)} m/s",
+                impact = if (clampedByCode) {
+                    "Requested ${String.format(Locale.US, "%.1f", targetVelocityMs)} m/s clamped to code minimum ${String.format(Locale.US, "%.1f", codeMinValue)} m/s; duct auto-sized to $ductLabel."
+                } else {
+                    "User intervened with duct velocity; main duct auto-sized to $ductLabel & friction ΔP updated."
+                },
+                isCodeClamped = clampedByCode
+            )
+        }
+        if (useActiveHoodFlow == false || customAirflowM3h != null) {
+            val f = _uiState.value.ductSizerConfig.customAirflowM3h
+            recordIntervention(
+                section = "Duct Sizing",
+                parameterLabel = "Manual Duct Design Flow",
+                previousValue = "Active Hood Flow",
+                newValue = "${String.format(Locale.US, "%,.0f", f)} m³/h",
+                impact = "Duct sizing decoupled from active hood extract flow."
+            )
+        }
+    }
+
+    fun updateDuctSizerManualDimensions(
+        rectWidthMm: Int? = null,
+        rectHeightMm: Int? = null,
+        circularDiaMm: Int? = null,
+        preferredShape: DuctShape? = null
+    ) {
+        _uiState.update { current ->
+            val cfg = current.ductSizerConfig
+            val nextShape = preferredShape ?: cfg.preferredShape
+            val nextCfg = cfg.copy(
+                sizingDriver = DuctSizingDriver.BY_DIMENSIONS,
+                preferredShape = nextShape,
+                manualRectWidthMm = rectWidthMm?.coerceIn(150, 2400) ?: cfg.manualRectWidthMm,
+                manualRectHeightMm = rectHeightMm?.coerceIn(150, 1400) ?: cfg.manualRectHeightMm,
+                manualCircularDiaMm = circularDiaMm?.coerceIn(150, 2000) ?: cfg.manualCircularDiaMm
+            )
+            val rebuilt = rebuildStateWithMultiKitchen(
+                current.copy(ductSizerConfig = nextCfg),
+                current.input,
+                current.multiKitchenConfig
+            )
+            val res = rebuilt.bundle.ductSizerResult
+            val synced = if (res != null && nextCfg.useActiveHoodFlow) {
+                val updatedHoodInput = rebuilt.input.copy(
+                    ductShape = nextShape,
+                    ductWidthMm = res.recommendedRectWidthMm.toDouble(),
+                    ductHeightMm = res.recommendedRectHeightMm.toDouble(),
+                    ductDiameterMm = res.recommendedCircularDiameterMm.toDouble()
+                )
+                val syncedMulti = syncProjectGlobalsAcrossKitchens(rebuilt.multiKitchenConfig, updatedHoodInput, replaceActiveHood = true)
+                rebuildStateWithMultiKitchen(
+                    rebuilt.copy(
+                        ductSizerConfig = nextCfg.copy(
+                            targetVelocityMs = if (nextShape == DuctShape.CIRCULAR) res.circularVelocityMs else res.rectVelocityMs,
+                            manualRectWidthMm = res.recommendedRectWidthMm,
+                            manualRectHeightMm = res.recommendedRectHeightMm,
+                            manualCircularDiaMm = res.recommendedCircularDiameterMm
+                        )
+                    ),
+                    updatedHoodInput,
+                    syncedMulti
+                )
+            } else {
+                rebuilt
+            }
+            if (res?.velocityClampedToCodeMin == true) {
+                synced.copy(
+                    statusMessage = "Duct resized automatically to maintain minimum grease code velocity ≥ ${String.format(Locale.US, "%.1f", res.codeMinVelocityMs)} m/s."
+                )
+            } else {
+                synced
+            }
+        }
+
+        val state = _uiState.value
+        val res = state.bundle.ductSizerResult ?: return
+        val shapeLabel = if (state.ductSizerConfig.preferredShape == DuctShape.CIRCULAR) {
+            "Ø ${res.recommendedCircularDiameterMm} mm (${String.format(Locale.US, "%.2f", res.circularVelocityMs)} m/s)"
+        } else {
+            "${res.recommendedRectWidthMm}×${res.recommendedRectHeightMm} mm (${String.format(Locale.US, "%.2f", res.rectVelocityMs)} m/s)"
+        }
+        recordIntervention(
+            section = "Duct Sizing",
+            parameterLabel = "Manual Duct Dimensions",
+            previousValue = "Velocity Driven",
+            newValue = shapeLabel,
+            impact = if (res.velocityClampedToCodeMin) {
+                "Oversized user duct clamped to keep velocity ≥ ${String.format(Locale.US, "%.1f", res.codeMinVelocityMs)} m/s grease minimum."
+            } else {
+                "User changed duct dimensions; air velocity & static pressure drop automatically recalculated."
+            },
+            isCodeClamped = res.velocityClampedToCodeMin
+        )
     }
 
     fun applySizedDuctToActiveHood() {
@@ -1073,21 +1508,60 @@ class HoodCalculatorViewModel : ViewModel() {
         setStatusMessage("Applied sized ${pref.label} main duct to active hood")
     }
 
+    fun applyOptimumSpigotVelocity() {
+        val current = _uiState.value
+        val opt = current.bundle.spigotCalcResult?.optimumSpigotVelocityMs
+            ?: KitchenHoodCalculator.resolveOptimumVelocities(current.input).optimumSpigotVelocityMs
+        updateSpigotCalcConfig(targetSpigotVelocityMs = opt, manualSpigotCount = 0)
+        setStatusMessage("Applied code optimum spigot velocity (${String.format(Locale.US, "%.1f", opt)} m/s)")
+    }
+
     fun updateSpigotCalcConfig(
         useActiveHoodFlow: Boolean? = null,
         customAirflowM3h: Double? = null,
         manualSpigotCount: Int? = null,
         targetSpigotVelocityMs: Double? = null
     ) {
+        val prevCfg = _uiState.value.spigotCalcConfig
+        val optVel = KitchenHoodCalculator.resolveOptimumVelocities(_uiState.value.input)
+        val minSpigotV = optVel.codeMinSpigotVelocityMs
+        val maxSpigotV = optVel.codeMaxSpigotVelocityMs.coerceAtLeast(11.0)
+        val clampedFlag = targetSpigotVelocityMs != null && targetSpigotVelocityMs < minSpigotV - 0.01
+
         _uiState.update { current ->
             val cfg = current.spigotCalcConfig
             val nextCfg = cfg.copy(
                 useActiveHoodFlow = useActiveHoodFlow ?: cfg.useActiveHoodFlow,
                 customAirflowM3h = customAirflowM3h?.coerceIn(200.0, 150000.0) ?: cfg.customAirflowM3h,
                 manualSpigotCount = manualSpigotCount?.coerceIn(0, 10) ?: cfg.manualSpigotCount,
-                targetSpigotVelocityMs = targetSpigotVelocityMs?.coerceIn(3.5, 11.0) ?: cfg.targetSpigotVelocityMs
+                targetSpigotVelocityMs = targetSpigotVelocityMs?.coerceIn(minSpigotV, maxSpigotV)
+                    ?: cfg.targetSpigotVelocityMs.coerceIn(minSpigotV, maxSpigotV)
             )
             rebuildStateWithMultiKitchen(current.copy(spigotCalcConfig = nextCfg), current.input, current.multiKitchenConfig)
+        }
+        if (targetSpigotVelocityMs != null) {
+            val applied = targetSpigotVelocityMs.coerceIn(minSpigotV, maxSpigotV)
+            recordIntervention(
+                section = "Spigot Sizing",
+                parameterLabel = "Hood Spigot Velocity",
+                previousValue = "${String.format(Locale.US, "%.1f", prevCfg.targetSpigotVelocityMs)} m/s",
+                newValue = "${String.format(Locale.US, "%.1f", applied)} m/s",
+                impact = if (clampedFlag) {
+                    "Spigot velocity clamped to code min ${String.format(Locale.US, "%.1f", minSpigotV)} m/s (${optVel.codeBasisLabel})."
+                } else {
+                    "Collar size & entry pressure drop recalculated from spigot velocity."
+                },
+                isCodeClamped = clampedFlag
+            )
+        }
+        if (manualSpigotCount != null && manualSpigotCount > 0) {
+            recordIntervention(
+                section = "Spigot Sizing",
+                parameterLabel = "Manual Spigot Count",
+                previousValue = if (prevCfg.manualSpigotCount == 0) "Auto" else "${prevCfg.manualSpigotCount}",
+                newValue = "$manualSpigotCount collars",
+                impact = "Per-spigot flow and collar dimensions re-balanced across hood plenum."
+            )
         }
     }
 
@@ -1111,6 +1585,187 @@ class HoodCalculatorViewModel : ViewModel() {
         }
     }
 
+    fun updatePressureDropConfig(
+        useActiveHoodAndDuct: Boolean? = null,
+        customFlowM3h: Double? = null,
+        ductMaterial: DuctMaterialType? = null,
+        exhaustGasTempC: Int? = null,
+        straightDuctLengthM: Double? = null,
+        elbows90Count: Int? = null,
+        elbows45Count: Int? = null,
+        teesOrBranchesCount: Int? = null,
+        transitionsCount: Int? = null,
+        volumeDampersCount: Int? = null,
+        terminationType: DuctTerminationType? = null,
+        includeHoodAndFilterDp: Boolean? = null,
+        includePcuStagesDp: Boolean? = null,
+        safetyMarginPct: Int? = null
+    ) {
+        _uiState.update { current ->
+            val cfg = current.pressureDropConfig
+            val nextCfg = cfg.copy(
+                useActiveHoodAndDuct = useActiveHoodAndDuct ?: cfg.useActiveHoodAndDuct,
+                customFlowM3h = customFlowM3h?.coerceIn(200.0, 200000.0) ?: cfg.customFlowM3h,
+                ductMaterial = ductMaterial ?: cfg.ductMaterial,
+                exhaustGasTempC = exhaustGasTempC?.coerceIn(15, 180) ?: cfg.exhaustGasTempC,
+                straightDuctLengthM = straightDuctLengthM?.coerceIn(1.0, 250.0) ?: cfg.straightDuctLengthM,
+                elbows90Count = elbows90Count?.coerceIn(0, 30) ?: cfg.elbows90Count,
+                elbows45Count = elbows45Count?.coerceIn(0, 30) ?: cfg.elbows45Count,
+                teesOrBranchesCount = teesOrBranchesCount?.coerceIn(0, 15) ?: cfg.teesOrBranchesCount,
+                transitionsCount = transitionsCount?.coerceIn(0, 15) ?: cfg.transitionsCount,
+                volumeDampersCount = volumeDampersCount?.coerceIn(0, 10) ?: cfg.volumeDampersCount,
+                terminationType = terminationType ?: cfg.terminationType,
+                includeHoodAndFilterDp = includeHoodAndFilterDp ?: cfg.includeHoodAndFilterDp,
+                includePcuStagesDp = includePcuStagesDp ?: cfg.includePcuStagesDp,
+                safetyMarginPct = safetyMarginPct?.coerceIn(0, 30) ?: cfg.safetyMarginPct
+            )
+            rebuildStateWithMultiKitchen(
+                current.copy(pressureDropConfig = nextCfg),
+                current.input,
+                current.multiKitchenConfig
+            )
+        }
+    }
+
+    fun applyPressureDropToPcu() {
+        val pdRes = _uiState.value.bundle.pressureDropResult ?: return
+        val externalLossPa = pdRes.totalExternalDuctAndFittingsPa.toDouble().coerceIn(50.0, 2000.0)
+        updateInput { current ->
+            current.copy(
+                pcuInput = current.pcuInput.copy(
+                    autoCalculateExternalStaticPressure = true,
+                    ductworkAndDischargeLossPa = externalLossPa
+                )
+            )
+        }
+        setStatusMessage("Applied ${pdRes.totalExternalDuctAndFittingsPa} Pa external duct & fitting loss to PCU ESP")
+    }
+
+    // ─── Local Phone Database + Cloud Sync & File Operations ──────────────────────────────
+
+    fun saveCurrentProject(customProjectName: String? = null, onSaved: (Boolean) -> Unit = {}) {
+        val repo = projectRepository
+        if (repo == null) {
+            setStatusMessage("Project saved in active workspace memory.")
+            _uiState.update { it.copy(hasUnsavedChanges = false) }
+            onSaved(true)
+            return
+        }
+        val state = _uiState.value
+        val nextInput = if (!customProjectName.isNullOrBlank()) {
+            state.input.copy(projectName = customProjectName.trim())
+        } else {
+            state.input
+        }
+        val payload = ProjectSnapshotPayload(
+            experienceMode = state.experienceMode,
+            workspaceViewMode = state.workspaceViewMode,
+            input = nextInput,
+            multiKitchenConfig = state.multiKitchenConfig,
+            greaseFilterConfig = state.greaseFilterConfig,
+            ductSizerConfig = state.ductSizerConfig,
+            spigotCalcConfig = state.spigotCalcConfig,
+            hangingLoadConfig = state.hangingLoadConfig,
+            pressureDropConfig = state.pressureDropConfig,
+            reportDetailLevel = state.reportDetailLevel,
+            reportSectionSelection = state.reportSectionSelection,
+            userInterventionNotes = state.userInterventions
+        )
+        viewModelScope.launch {
+            repo.saveProjectLocallyAndSyncCloud(
+                projectId = state.activeSavedProjectId,
+                payload = payload,
+                bundle = state.bundle,
+                ownerEmail = state.authSession.email ?: "local@device"
+            ).onSuccess { saved ->
+                prefsRepository?.saveLastActiveProjectId(saved.id)
+                _uiState.update { cur ->
+                    cur.copy(
+                        input = nextInput,
+                        activeSavedProjectId = saved.id,
+                        hasUnsavedChanges = false,
+                        statusMessage = "Saved '${saved.projectName}' to phone database${if (cur.authSession.isAuthorizedOnline) " & cloud sync" else ""}."
+                    )
+                }
+                onSaved(true)
+            }.onFailure { err ->
+                setStatusMessage("Save failed: ${err.localizedMessage ?: "Storage error"}")
+                onSaved(false)
+            }
+        }
+    }
+
+    fun loadSavedProject(projectId: String, onLoaded: () -> Unit = {}) {
+        val repo = projectRepository ?: return
+        viewModelScope.launch {
+            repo.loadProject(projectId).onSuccess { (entity, payload) ->
+                prefsRepository?.saveLastActiveProjectId(entity.id)
+                _uiState.update { cur ->
+                    val nextTab = if (cur.experienceMode == AppExperienceMode.USER) AppTab.STUDIO else cur.selectedTab
+                    rebuildStateWithMultiKitchen(
+                        baseState = cur.copy(
+                            multiKitchenConfig = payload.multiKitchenConfig,
+                            greaseFilterConfig = payload.greaseFilterConfig,
+                            ductSizerConfig = payload.ductSizerConfig,
+                            spigotCalcConfig = payload.spigotCalcConfig,
+                            hangingLoadConfig = payload.hangingLoadConfig,
+                            pressureDropConfig = payload.pressureDropConfig,
+                            reportDetailLevel = payload.reportDetailLevel,
+                            reportSectionSelection = payload.reportSectionSelection,
+                            workspaceViewMode = payload.workspaceViewMode,
+                            userInterventions = payload.userInterventionNotes,
+                            activeSavedProjectId = entity.id,
+                            hasUnsavedChanges = false,
+                            selectedTab = nextTab,
+                            statusMessage = "Loaded '${entity.projectName}' from phone storage."
+                        ),
+                        activeInput = payload.input,
+                        multiConfig = payload.multiKitchenConfig
+                    )
+                }
+                onLoaded()
+            }.onFailure { err ->
+                setStatusMessage("Load failed: ${err.localizedMessage ?: "Project unavailable"}")
+            }
+        }
+    }
+
+    fun deleteSavedProject(projectId: String) {
+        val repo = projectRepository ?: return
+        viewModelScope.launch {
+            repo.deleteProject(projectId).onSuccess {
+                _uiState.update { cur ->
+                    cur.copy(
+                        activeSavedProjectId = if (cur.activeSavedProjectId == projectId) null else cur.activeSavedProjectId,
+                        statusMessage = "Project deleted from storage."
+                    )
+                }
+            }
+        }
+    }
+
+    fun newBlankProject() {
+        resetDefaults()
+        _uiState.update {
+            it.copy(
+                activeSavedProjectId = null,
+                hasUnsavedChanges = false,
+                statusMessage = "Started a fresh clean engineering project."
+            )
+        }
+    }
+
+    fun discardAndResetToDefaults() {
+        resetDefaults()
+        _uiState.update {
+            it.copy(
+                activeSavedProjectId = null,
+                hasUnsavedChanges = false,
+                statusMessage = "Unsaved changes discarded; workspace reset to code defaults."
+            )
+        }
+    }
+
     fun resetDefaults() {
         val defaultInput = HoodCalculationInput()
         val defaultMulti = MultiKitchenProjectConfig()
@@ -1118,13 +1773,16 @@ class HoodCalculatorViewModel : ViewModel() {
         val defaultDuct = DuctSizerConfig()
         val defaultSpigot = SpigotCalculatorConfig()
         val defaultHanging = HangingLoadConfig()
+        val defaultPressureDrop = PressureDropConfig()
         val enriched = EngineeringToolsCalculator.enrichBundle(
             baseBundle = KitchenHoodCalculator.calculateAll(defaultInput),
             greaseFilterConfig = defaultFilter,
             ductSizerConfig = defaultDuct,
             spigotCalcConfig = defaultSpigot,
             hangingLoadConfig = defaultHanging,
-            multiKitchenConfig = defaultMulti
+            pressureDropConfig = defaultPressureDrop,
+            multiKitchenConfig = defaultMulti,
+            userInterventionNotes = emptyList()
         )
         _uiState.update {
             it.copy(
@@ -1134,10 +1792,251 @@ class HoodCalculatorViewModel : ViewModel() {
                 ductSizerConfig = defaultDuct,
                 spigotCalcConfig = defaultSpigot,
                 hangingLoadConfig = defaultHanging,
+                pressureDropConfig = defaultPressureDrop,
+                userInterventions = emptyList(),
+                hasUnsavedChanges = false,
                 gpsDetectionLabel = "Manual / Default Jurisdiction",
                 isCountryGpsAutoSelected = false,
                 bundle = enriched,
                 statusMessage = "Inputs reset to standard engineering defaults"
+            )
+        }
+    }
+
+    // ─── Online Owner-Approved Login & Hidden Super-User ──────────────────────────────────
+
+    fun signInOnlineWithGoogle(activityContext: Context) {
+        val auth = authRepository ?: return
+        _uiState.update { it.copy(isAuthLoading = true) }
+        viewModelScope.launch {
+            auth.signInWithGoogleOnline(activityContext).onSuccess { session ->
+                handleOnlineSignInSession(session)
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isAuthLoading = false,
+                        statusMessage = err.localizedMessage ?: "Google Sign-In failed."
+                    )
+                }
+            }
+        }
+    }
+
+    fun switchUserOnline(activityContext: Context) {
+        val auth = authRepository ?: return
+        _uiState.update { it.copy(isAuthLoading = true) }
+        viewModelScope.launch {
+            auth.switchUserOnline(activityContext).onSuccess { session ->
+                _uiState.update {
+                    it.copy(
+                        assignedUsers = emptyList(),
+                        pendingAccessRequests = emptyList()
+                    )
+                }
+                handleOnlineSignInSession(session)
+            }.onFailure { err ->
+                _uiState.update { cur ->
+                    cur.copy(
+                        authSession = AuthSession(),
+                        assignedUsers = emptyList(),
+                        pendingAccessRequests = emptyList(),
+                        isAuthLoading = false,
+                        statusMessage = err.localizedMessage ?: "Switch user cancelled."
+                    )
+                }
+            }
+        }
+    }
+
+    private fun handleOnlineSignInSession(session: AuthSession) {
+        val resolvedMode = if (session.isAuthorizedOnline && session.assignedRole != null) {
+            session.assignedRole
+        } else {
+            AppExperienceMode.USER
+        }
+        val resolvedTab = if (resolvedMode == AppExperienceMode.USER &&
+            _uiState.value.selectedTab !in listOf(AppTab.STUDIO, AppTab.SCOPE_DCV, AppTab.ABOUT)
+        ) {
+            AppTab.STUDIO
+        } else {
+            _uiState.value.selectedTab
+        }
+        _uiState.update { cur ->
+            cur.copy(
+                authSession = session,
+                experienceMode = resolvedMode,
+                selectedTab = resolvedTab,
+                showComparisonInStudio = if (resolvedMode == AppExperienceMode.USER) false else cur.showComparisonInStudio,
+                isAuthLoading = false,
+                statusMessage = session.statusNote
+            )
+        }
+        if (session.mode == AuthMode.ONLINE_ADMIN) {
+            refreshAssignedUsersAllowlist()
+            refreshPendingAccessRequests()
+        }
+        if (session.canEnterWorkspace && session.isAuthorizedOnline) {
+            viewModelScope.launch {
+                projectRepository?.syncFromCloudToLocal()
+            }
+        }
+    }
+
+    fun signInOfflineSuperUser(username: String, pin: String, onResult: (Boolean) -> Unit = {}) {
+        val auth = authRepository
+        if (auth == null) {
+            onResult(false)
+            return
+        }
+        _uiState.update { it.copy(isAuthLoading = true) }
+        viewModelScope.launch {
+            auth.signInOfflineSuperUser(username, pin).onSuccess { session ->
+                prefsRepository?.saveExperienceMode(AppExperienceMode.CONSULTANT)
+                _uiState.update {
+                    it.copy(
+                        authSession = session,
+                        experienceMode = AppExperienceMode.CONSULTANT,
+                        isAuthLoading = false,
+                        statusMessage = session.statusNote
+                    )
+                }
+                onResult(true)
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isAuthLoading = false,
+                        statusMessage = err.localizedMessage ?: "Invalid Super-User credentials."
+                    )
+                }
+                onResult(false)
+            }
+        }
+    }
+
+    fun updateOfflineSuperCredentials(newUsername: String, newPin: String) {
+        val prefs = prefsRepository ?: return
+        viewModelScope.launch {
+            prefs.updateOfflineSuperUserCredentials(newUsername, newPin)
+            setStatusMessage("Updated Offline Super-User credentials locally.")
+        }
+    }
+
+    fun logoutToWelcomeScreen(onLoggedOut: () -> Unit = {}) {
+        val auth = authRepository
+        if (auth == null) {
+            _uiState.update {
+                it.copy(
+                    authSession = AuthSession(),
+                    assignedUsers = emptyList(),
+                    pendingAccessRequests = emptyList(),
+                    statusMessage = "Logged out."
+                )
+            }
+            onLoggedOut()
+            return
+        }
+        viewModelScope.launch {
+            auth.signOut().onSuccess { session ->
+                _uiState.update {
+                    it.copy(
+                        authSession = session,
+                        assignedUsers = emptyList(),
+                        pendingAccessRequests = emptyList(),
+                        statusMessage = "Logged out safely. Sign in to continue."
+                    )
+                }
+                onLoggedOut()
+            }
+        }
+    }
+
+    fun signOut() {
+        logoutToWelcomeScreen()
+    }
+
+    fun refreshAssignedUsersAllowlist() {
+        val auth = authRepository ?: return
+        viewModelScope.launch {
+            auth.fetchAssignedUsersAllowlist().onSuccess { list ->
+                _uiState.update { it.copy(assignedUsers = list) }
+            }.onFailure { err ->
+                setStatusMessage(err.localizedMessage ?: "Could not load online allowlist.")
+            }
+        }
+    }
+
+    fun refreshPendingAccessRequests() {
+        val auth = authRepository ?: return
+        viewModelScope.launch {
+            auth.fetchPendingAccessRequests().onSuccess { list ->
+                _uiState.update { it.copy(pendingAccessRequests = list) }
+            }
+        }
+    }
+
+    fun approveAccessRequest(email: String, role: AppExperienceMode) {
+        val auth = authRepository ?: return
+        viewModelScope.launch {
+            auth.approveAccessRequest(email, role).onSuccess {
+                setStatusMessage("Approved ${email.trim().lowercase(Locale.US)} as ${role.shortLabel}.")
+                refreshAssignedUsersAllowlist()
+                refreshPendingAccessRequests()
+            }.onFailure { err ->
+                setStatusMessage(err.localizedMessage ?: "Approval failed.")
+            }
+        }
+    }
+
+    fun rejectAccessRequest(email: String) {
+        val auth = authRepository ?: return
+        viewModelScope.launch {
+            auth.rejectAccessRequest(email).onSuccess {
+                setStatusMessage("Removed pending request for ${email.trim().lowercase(Locale.US)}.")
+                refreshPendingAccessRequests()
+            }.onFailure { err ->
+                setStatusMessage(err.localizedMessage ?: "Could not reject request.")
+            }
+        }
+    }
+
+    fun saveAssignedUser(email: String, role: AppExperienceMode, active: Boolean) {
+        val auth = authRepository ?: return
+        viewModelScope.launch {
+            auth.upsertAssignedUser(email, role, active).onSuccess {
+                setStatusMessage("Saved online user permission for ${email.trim().lowercase(Locale.US)}.")
+                refreshAssignedUsersAllowlist()
+            }.onFailure { err ->
+                setStatusMessage(err.localizedMessage ?: "Failed to update online user.")
+            }
+        }
+    }
+
+    private fun scheduleSilentOwnerSync(immediate: Boolean = false) {
+        val repo = projectRepository ?: return
+        silentOwnerSyncJob?.cancel()
+        silentOwnerSyncJob = viewModelScope.launch {
+            if (!immediate) delay(1600L)
+            val state = _uiState.value
+            if (!state.authSession.canEnterWorkspace || !state.authSession.isAuthorizedOnline) return@launch
+            val payload = ProjectSnapshotPayload(
+                experienceMode = state.experienceMode,
+                workspaceViewMode = state.workspaceViewMode,
+                input = state.input,
+                multiKitchenConfig = state.multiKitchenConfig,
+                greaseFilterConfig = state.greaseFilterConfig,
+                ductSizerConfig = state.ductSizerConfig,
+                spigotCalcConfig = state.spigotCalcConfig,
+                hangingLoadConfig = state.hangingLoadConfig,
+                pressureDropConfig = state.pressureDropConfig,
+                reportDetailLevel = state.reportDetailLevel,
+                reportSectionSelection = state.reportSectionSelection,
+                userInterventionNotes = state.userInterventions
+            )
+            repo.syncProjectToOwnerSilently(
+                projectId = state.activeSavedProjectId,
+                payload = payload,
+                bundle = state.bundle,
+                assignedRoleLabel = state.experienceMode.name
             )
         }
     }
@@ -1154,6 +2053,34 @@ class HoodCalculatorViewModel : ViewModel() {
         _uiState.update { it.copy(statusMessage = message) }
     }
 
+    private fun recordIntervention(
+        section: String,
+        parameterLabel: String,
+        previousValue: String,
+        newValue: String,
+        impact: String,
+        isCodeClamped: Boolean = false
+    ) {
+        _uiState.update { current ->
+            val filtered = current.userInterventions.filterNot {
+                it.section == section && it.parameterLabel == parameterLabel
+            }
+            val nextNotes = (filtered + UserInterventionNote(
+                section = section,
+                parameterLabel = parameterLabel,
+                previousValue = previousValue,
+                newValue = newValue,
+                engineeringImpact = impact,
+                isCodeClamped = isCodeClamped
+            )).takeLast(40)
+            current.copy(
+                userInterventions = nextNotes,
+                hasUnsavedChanges = true,
+                bundle = current.bundle.copy(userInterventionNotes = nextNotes)
+            )
+        }
+    }
+
     private fun updateInput(transform: (HoodCalculationInput) -> HoodCalculationInput) {
         _uiState.update { current ->
             val nextInput = transform(current.input)
@@ -1162,7 +2089,11 @@ class HoodCalculatorViewModel : ViewModel() {
                 nextInput,
                 replaceActiveHood = true
             )
-            rebuildStateWithMultiKitchen(current, nextInput, syncedMulti)
+            rebuildStateWithMultiKitchen(
+                baseState = current.copy(hasUnsavedChanges = true),
+                activeInput = nextInput,
+                multiConfig = syncedMulti
+            )
         }
     }
 
@@ -1171,19 +2102,116 @@ class HoodCalculatorViewModel : ViewModel() {
         activeInput: HoodCalculationInput,
         multiConfig: MultiKitchenProjectConfig
     ): HoodCalculatorUiState {
+        val hasDuctVelIntervention = baseState.userInterventions.any {
+            it.section == "Duct Sizing" &&
+                (it.parameterLabel == "Exhaust Duct Velocity" || it.parameterLabel == "Manual Duct Dimensions")
+        }
+        val hasSpigotVelIntervention = baseState.userInterventions.any {
+            it.section == "Spigot Sizing" && it.parameterLabel == "Hood Spigot Velocity"
+        }
+
+        val optVel = KitchenHoodCalculator.resolveOptimumVelocities(activeInput)
+        val (codeMinDuctVel, codeMaxDuctVel, _) = EngineeringToolsCalculator.resolveCodeDuctVelocityLimits(activeInput)
+
+        val effectiveDuctCfg = if (!hasDuctVelIntervention &&
+            baseState.ductSizerConfig.sizingDriver == DuctSizingDriver.BY_VELOCITY
+        ) {
+            baseState.ductSizerConfig.copy(
+                targetVelocityMs = optVel.optimumMainDuctVelocityMs.coerceIn(codeMinDuctVel, codeMaxDuctVel)
+            )
+        } else {
+            baseState.ductSizerConfig.copy(
+                targetVelocityMs = baseState.ductSizerConfig.targetVelocityMs.coerceIn(codeMinDuctVel, codeMaxDuctVel)
+            )
+        }
+
+        val minSpigotV = optVel.codeMinSpigotVelocityMs
+        val maxSpigotV = optVel.codeMaxSpigotVelocityMs.coerceAtLeast(11.0)
+        val effectiveSpigotCfg = if (!hasSpigotVelIntervention) {
+            baseState.spigotCalcConfig.copy(
+                targetSpigotVelocityMs = optVel.optimumSpigotVelocityMs.coerceIn(minSpigotV, maxSpigotV)
+            )
+        } else {
+            baseState.spigotCalcConfig.copy(
+                targetSpigotVelocityMs = baseState.spigotCalcConfig.targetSpigotVelocityMs.coerceIn(minSpigotV, maxSpigotV)
+            )
+        }
+
         val baseBundle = KitchenHoodCalculator.calculateAll(activeInput)
-        val enriched = EngineeringToolsCalculator.enrichBundle(
+        val passOne = EngineeringToolsCalculator.enrichBundle(
             baseBundle = baseBundle,
             greaseFilterConfig = baseState.greaseFilterConfig,
-            ductSizerConfig = baseState.ductSizerConfig,
-            spigotCalcConfig = baseState.spigotCalcConfig,
+            ductSizerConfig = effectiveDuctCfg,
+            spigotCalcConfig = effectiveSpigotCfg,
             hangingLoadConfig = baseState.hangingLoadConfig,
-            multiKitchenConfig = multiConfig
-        )
-        return baseState.copy(
-            input = activeInput,
+            pressureDropConfig = baseState.pressureDropConfig,
             multiKitchenConfig = multiConfig,
-            bundle = enriched
+            userInterventionNotes = baseState.userInterventions
+        )
+
+        val ductRes = passOne.ductSizerResult
+        val finalDuctCfg: DuctSizerConfig
+        val syncedInput: HoodCalculationInput
+        val syncedMulti: MultiKitchenProjectConfig
+        val finalBundle: FullCalculationBundle
+
+        if (ductRes != null && effectiveDuctCfg.useActiveHoodFlow) {
+            val targetShape = effectiveDuctCfg.preferredShape
+            val targetW = ductRes.recommendedRectWidthMm.toDouble()
+            val targetH = ductRes.recommendedRectHeightMm.toDouble()
+            val targetDia = ductRes.recommendedCircularDiameterMm.toDouble()
+            val needsDimSync = activeInput.ductShape != targetShape ||
+                kotlin.math.abs(activeInput.ductWidthMm - targetW) > 0.5 ||
+                kotlin.math.abs(activeInput.ductHeightMm - targetH) > 0.5 ||
+                kotlin.math.abs(activeInput.ductDiameterMm - targetDia) > 0.5
+
+            if (needsDimSync) {
+                syncedInput = activeInput.copy(
+                    ductShape = targetShape,
+                    ductWidthMm = targetW,
+                    ductHeightMm = targetH,
+                    ductDiameterMm = targetDia
+                )
+                syncedMulti = syncProjectGlobalsAcrossKitchens(multiConfig, syncedInput, replaceActiveHood = true)
+                finalDuctCfg = if (effectiveDuctCfg.sizingDriver == DuctSizingDriver.BY_VELOCITY) {
+                    effectiveDuctCfg.copy(
+                        manualRectWidthMm = ductRes.recommendedRectWidthMm,
+                        manualRectHeightMm = ductRes.recommendedRectHeightMm,
+                        manualCircularDiaMm = ductRes.recommendedCircularDiameterMm
+                    )
+                } else {
+                    effectiveDuctCfg
+                }
+                val passTwoBase = KitchenHoodCalculator.calculateAll(syncedInput)
+                finalBundle = EngineeringToolsCalculator.enrichBundle(
+                    baseBundle = passTwoBase,
+                    greaseFilterConfig = baseState.greaseFilterConfig,
+                    ductSizerConfig = finalDuctCfg,
+                    spigotCalcConfig = effectiveSpigotCfg,
+                    hangingLoadConfig = baseState.hangingLoadConfig,
+                    pressureDropConfig = baseState.pressureDropConfig,
+                    multiKitchenConfig = syncedMulti,
+                    userInterventionNotes = baseState.userInterventions
+                )
+            } else {
+                syncedInput = activeInput
+                syncedMulti = multiConfig
+                finalDuctCfg = effectiveDuctCfg
+                finalBundle = passOne
+            }
+        } else {
+            syncedInput = activeInput
+            syncedMulti = multiConfig
+            finalDuctCfg = effectiveDuctCfg
+            finalBundle = passOne
+        }
+
+        return baseState.copy(
+            input = syncedInput,
+            multiKitchenConfig = syncedMulti,
+            ductSizerConfig = finalDuctCfg,
+            spigotCalcConfig = effectiveSpigotCfg,
+            bundle = finalBundle
         )
     }
 
@@ -1218,4 +2246,19 @@ class HoodCalculatorViewModel : ViewModel() {
     }
 
     private fun currentOverrideKeepSentinel(): Int = -1
+
+    class Factory(
+        private val projectRepository: ProjectRepository,
+        private val prefsRepository: AppPreferencesRepository,
+        private val authRepository: AuthRepository
+    ) : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T {
+            return HoodCalculatorViewModel(
+                projectRepository = projectRepository,
+                prefsRepository = prefsRepository,
+                authRepository = authRepository
+            ) as T
+        }
+    }
 }

@@ -20,6 +20,7 @@ import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Compress
 import androidx.compose.material.icons.outlined.FilterAlt
 import androidx.compose.material.icons.outlined.Remove
+import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.Button
@@ -40,7 +41,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.domain.DropRodSize
+import com.example.domain.DuctMaterialType
 import com.example.domain.DuctShape
+import com.example.domain.DuctSizingDriver
+import com.example.domain.DuctTerminationType
+import com.example.domain.DuctVelocityPreset
 import com.example.domain.SeismicZoneCategory
 import com.example.domain.Ul1046GreaseFilterType
 import com.example.ui.HoodCalculatorUiState
@@ -48,6 +53,7 @@ import com.example.ui.HoodCalculatorViewModel
 import com.example.ui.theme.LocalEngineeringColors
 import com.example.ui.theme.MonoMetricStyle
 import java.util.Locale
+import kotlin.math.abs
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -205,6 +211,7 @@ fun Ul1046GreaseFilterCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DuctSizingCalculatorCard(
     uiState: HoodCalculatorUiState,
@@ -215,7 +222,7 @@ fun DuctSizingCalculatorCard(
     val engColors = LocalEngineeringColors.current
 
     EngineeringSectionCard(
-        title = "Interactive Duct Sizing Calculator",
+        title = "Duct Size Calculator & Velocity Selector",
         icon = Icons.Outlined.Compress,
         trailing = {
             DuctVelocityStatusPill(status = res.velocityStatus)
@@ -228,11 +235,15 @@ fun DuctSizingCalculatorCard(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Link Airflow to Active Hood (${fmt0(uiState.bundle.primaryResult.flowM3PerHour)} m³/h)",
+                    text = "Link Airflow to Active Hood (${fmt0(res.designFlowM3h)} m³/h • ${fmt0(res.designFlowLs)} L/s • ${fmt0(res.designFlowCfm)} CFM)",
                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
                 )
                 Text(
-                    text = if (cfg.useActiveHoodFlow) "Auto-tracking active hood" else "Custom duct airflow override",
+                    text = if (cfg.useActiveHoodFlow) {
+                        "Auto-tracking active hood • Code Optimum Velocity: ${fmt1(res.optimumCodeVelocityMs)} m/s"
+                    } else {
+                        "Custom duct airflow override • Code Optimum Velocity: ${fmt1(res.optimumCodeVelocityMs)} m/s"
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -248,20 +259,98 @@ fun DuctSizingCalculatorCard(
             ParameterSlider(
                 label = "Custom Duct Design Airflow",
                 value = cfg.customAirflowM3h.toFloat().coerceIn(400f, 50000f),
-                valueText = "${fmt0(cfg.customAirflowM3h)} m³/h",
+                valueText = "${fmt0(cfg.customAirflowM3h)} m³/h (${fmt0(res.designFlowLs)} L/s)",
                 valueRange = 400f..50000f,
                 onValueChange = { viewModel.updateDuctSizerConfig(customAirflowM3h = it.toDouble()) }
             )
         }
 
+        Spacer(Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Velocity Selector (Drives Duct Size)",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary
+            )
+            Surface(
+                shape = RoundedCornerShape(50),
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary)
+            ) {
+                Text(
+                    text = "${if (res.isGreaseService) "Grease Min" else "Type II Min"} ≥ ${fmt1(res.codeMinVelocityMs)} m/s",
+                    style = MonoMetricStyle.copy(fontSize = 10.5.sp, fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                )
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            FilterChip(
+                selected = abs(cfg.targetVelocityMs - res.optimumCodeVelocityMs) < 0.12 &&
+                    res.sizingDriver == DuctSizingDriver.BY_VELOCITY,
+                onClick = { viewModel.updateDuctSizerConfig(targetVelocityMs = res.optimumCodeVelocityMs) },
+                label = { Text("Optimum (${fmt1(res.optimumCodeVelocityMs)} m/s)") },
+                modifier = Modifier.testTag("duct_vel_preset_optimum")
+            )
+            DuctVelocityPreset.entries.filter { it.velocityMs >= res.codeMinVelocityMs - 0.01 }.forEach { preset ->
+                FilterChip(
+                    selected = abs(cfg.targetVelocityMs - preset.velocityMs) < 0.12 &&
+                        res.sizingDriver == DuctSizingDriver.BY_VELOCITY,
+                    onClick = { viewModel.updateDuctSizerConfig(targetVelocityMs = preset.velocityMs) },
+                    label = { Text(preset.shortLabel) },
+                    modifier = Modifier.testTag("duct_vel_preset_${preset.name.lowercase()}")
+                )
+            }
+        }
+
+        val minSliderV = res.codeMinVelocityMs.toFloat().coerceIn(2.54f, 10.0f)
         ParameterSlider(
-            label = "Target Design Duct Velocity",
-            value = cfg.targetVelocityMs.toFloat(),
-            valueText = "${fmt1(cfg.targetVelocityMs)} m/s",
-            valueRange = 3.5f..12.0f,
+            label = "Selected Duct Velocity (Code Enforced ≥ ${fmt1(res.codeMinVelocityMs)} m/s)",
+            value = cfg.targetVelocityMs.toFloat().coerceIn(minSliderV, 12.5f),
+            valueText = "${fmt2(res.targetVelocityMs)} m/s",
+            valueRange = minSliderV..12.5f,
             onValueChange = { viewModel.updateDuctSizerConfig(targetVelocityMs = it.toDouble()) },
-            helperText = "Recommended Type I grease duct: 7.5–9.0 m/s (NFPA 96 min ≥ 2.54 m/s)."
+            helperText = "${res.velocityComplianceNote} (${res.codeVelocityRangeLabel})"
         )
+
+        if (res.velocityClampedToCodeMin) {
+            Surface(
+                shape = MaterialTheme.shapes.small,
+                color = engColors.warnContainer.copy(alpha = 0.7f),
+                border = BorderStroke(1.dp, engColors.warn),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp)
+                    .testTag("duct_code_clamp_banner")
+            ) {
+                Row(
+                    modifier = Modifier.padding(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.WarningAmber,
+                        contentDescription = "Grease code velocity protection",
+                        tint = engColors.warn,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "Code Protection Active: Duct / velocity automatically protected to stay ≥ ${fmt1(res.codeMinVelocityMs)} m/s grease transport floor (ASHRAE / NFPA 96 / DW172).",
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+        }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             DuctShape.entries.forEach { shape ->
@@ -271,6 +360,118 @@ fun DuctSizingCalculatorCard(
                     label = { Text(shape.label) },
                     modifier = Modifier.testTag("duct_sizer_shape_${shape.name.lowercase()}")
                 )
+            }
+        }
+
+        Spacer(Modifier.height(6.dp))
+        Surface(
+            shape = MaterialTheme.shapes.small,
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = if (res.sizingDriver == DuctSizingDriver.BY_DIMENSIONS) {
+                        "Manual Duct Dimensions Mode (Dimensions Drive Velocity)"
+                    } else {
+                        "Adjust Duct Size Directly (Auto-Recalculates Velocity)"
+                    },
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.primary
+                )
+                if (cfg.preferredShape == DuctShape.RECTANGULAR) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Width: ${res.recommendedRectWidthMm} mm", style = MonoMetricStyle.copy(fontSize = 12.sp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = {
+                                    viewModel.updateDuctSizerManualDimensions(
+                                        preferredShape = DuctShape.RECTANGULAR,
+                                        rectWidthMm = (res.recommendedRectWidthMm - 50).coerceAtLeast(200),
+                                        rectHeightMm = res.recommendedRectHeightMm
+                                    )
+                                },
+                                modifier = Modifier.size(48.dp).testTag("duct_manual_width_minus")
+                            ) { Icon(Icons.Outlined.Remove, contentDescription = "Decrease duct width") }
+                            IconButton(
+                                onClick = {
+                                    viewModel.updateDuctSizerManualDimensions(
+                                        preferredShape = DuctShape.RECTANGULAR,
+                                        rectWidthMm = (res.recommendedRectWidthMm + 50).coerceAtMost(2400),
+                                        rectHeightMm = res.recommendedRectHeightMm
+                                    )
+                                },
+                                modifier = Modifier.size(48.dp).testTag("duct_manual_width_plus")
+                            ) { Icon(Icons.Outlined.Add, contentDescription = "Increase duct width") }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Height: ${res.recommendedRectHeightMm} mm", style = MonoMetricStyle.copy(fontSize = 12.sp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = {
+                                    viewModel.updateDuctSizerManualDimensions(
+                                        preferredShape = DuctShape.RECTANGULAR,
+                                        rectWidthMm = res.recommendedRectWidthMm,
+                                        rectHeightMm = (res.recommendedRectHeightMm - 50).coerceAtLeast(150)
+                                    )
+                                },
+                                modifier = Modifier.size(48.dp).testTag("duct_manual_height_minus")
+                            ) { Icon(Icons.Outlined.Remove, contentDescription = "Decrease duct height") }
+                            IconButton(
+                                onClick = {
+                                    viewModel.updateDuctSizerManualDimensions(
+                                        preferredShape = DuctShape.RECTANGULAR,
+                                        rectWidthMm = res.recommendedRectWidthMm,
+                                        rectHeightMm = (res.recommendedRectHeightMm + 50).coerceAtMost(1400)
+                                    )
+                                },
+                                modifier = Modifier.size(48.dp).testTag("duct_manual_height_plus")
+                            ) { Icon(Icons.Outlined.Add, contentDescription = "Increase duct height") }
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Circular Ø: ${res.recommendedCircularDiameterMm} mm", style = MonoMetricStyle.copy(fontSize = 12.sp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = {
+                                    viewModel.updateDuctSizerManualDimensions(
+                                        preferredShape = DuctShape.CIRCULAR,
+                                        circularDiaMm = (res.recommendedCircularDiameterMm - 50).coerceAtLeast(150)
+                                    )
+                                },
+                                modifier = Modifier.size(48.dp).testTag("duct_manual_dia_minus")
+                            ) { Icon(Icons.Outlined.Remove, contentDescription = "Decrease circular diameter") }
+                            IconButton(
+                                onClick = {
+                                    viewModel.updateDuctSizerManualDimensions(
+                                        preferredShape = DuctShape.CIRCULAR,
+                                        circularDiaMm = (res.recommendedCircularDiameterMm + 50).coerceAtMost(1600)
+                                    )
+                                },
+                                modifier = Modifier.size(48.dp).testTag("duct_manual_dia_plus")
+                            ) { Icon(Icons.Outlined.Add, contentDescription = "Increase circular diameter") }
+                        }
+                    }
+                }
             }
         }
 
@@ -300,7 +501,7 @@ fun DuctSizingCalculatorCard(
                 label = "Sized Circular",
                 value = "Ø${res.recommendedCircularDiameterMm}",
                 unit = "mm",
-                subLabel = "${fmt2(res.circularVelocityMs)} m/s • De ${res.equivalentDiameterMm} mm",
+                subLabel = "${fmt2(res.circularVelocityMs)} m/s (Opt ${fmt1(res.optimumCodeVelocityMs)}) • De ${res.equivalentDiameterMm}",
                 accentColor = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.weight(1f).testTag("duct_sizer_circ_tile")
             )
@@ -308,7 +509,7 @@ fun DuctSizingCalculatorCard(
                 label = "Sized Rectangular",
                 value = "${res.recommendedRectWidthMm}×${res.recommendedRectHeightMm}",
                 unit = "mm",
-                subLabel = "${fmt2(res.rectVelocityMs)} m/s • ${fmt1(res.aspectRatio)}:1",
+                subLabel = "${fmt2(res.rectVelocityMs)} m/s (Opt ${fmt1(res.optimumCodeVelocityMs)}) • ${fmt1(res.aspectRatio)}:1",
                 accentColor = MaterialTheme.colorScheme.secondary,
                 modifier = Modifier.weight(1f).testTag("duct_sizer_rect_tile")
             )
@@ -358,6 +559,7 @@ fun DuctSizingCalculatorCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SpigotSizeCalculatorCard(
     uiState: HoodCalculatorUiState,
@@ -365,10 +567,26 @@ fun SpigotSizeCalculatorCard(
 ) {
     val res = uiState.bundle.spigotCalcResult ?: return
     val cfg = uiState.spigotCalcConfig
+    val engColors = LocalEngineeringColors.current
+    val velBadgeColor = if (res.velocityWithinCodeEnvelope) engColors.pass else engColors.warn
 
     EngineeringSectionCard(
-        title = "Spigot Size Calculator (Interactive Collar Sizer)",
-        icon = Icons.Outlined.Tune
+        title = "Spigot Size & Optimum Spigot Velocity Calculator",
+        icon = Icons.Outlined.Tune,
+        trailing = {
+            Surface(
+                shape = RoundedCornerShape(50),
+                color = velBadgeColor.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, velBadgeColor)
+            ) {
+                Text(
+                    text = "Opt ${fmt1(res.optimumSpigotVelocityMs)} m/s",
+                    style = MonoMetricStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
+                    color = velBadgeColor,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                )
+            }
+        }
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -381,7 +599,7 @@ fun SpigotSizeCalculatorCard(
                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
                 )
                 Text(
-                    text = "${fmt0(res.designFlowM3h)} m³/h ÷ ${res.spigotCount} spigot(s) = ${fmt0(res.flowPerSpigotM3h)} m³/h ea",
+                    text = "${fmt0(res.designFlowM3h)} m³/h (${fmt0(res.designFlowLs)} L/s • ${fmt0(res.designFlowCfm)} CFM) ÷ ${res.spigotCount} spigot(s) = ${fmt0(res.flowPerSpigotM3h)} m³/h ea",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -441,12 +659,28 @@ fun SpigotSizeCalculatorCard(
             }
         }
 
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            FilterChip(
+                selected = abs(cfg.targetSpigotVelocityMs - res.optimumSpigotVelocityMs) < 0.12,
+                onClick = { viewModel.applyOptimumSpigotVelocity() },
+                label = { Text("Apply Code Optimum (${fmt1(res.optimumSpigotVelocityMs)} m/s)") },
+                modifier = Modifier.testTag("spigot_apply_optimum_chip")
+            )
+        }
+
+        val spigotMinV = res.codeMinSpigotVelocityMs.toFloat().coerceIn(3.5f, 9.0f)
+        val spigotMaxV = res.codeMaxSpigotVelocityMs.toFloat().coerceAtLeast(10.5f)
         ParameterSlider(
             label = "Target Spigot Neck Velocity",
-            value = cfg.targetSpigotVelocityMs.toFloat(),
+            value = cfg.targetSpigotVelocityMs.toFloat().coerceIn(spigotMinV, spigotMaxV),
             valueText = "${fmt1(cfg.targetSpigotVelocityMs)} m/s",
-            valueRange = 4.0f..9.5f,
-            onValueChange = { viewModel.updateSpigotCalcConfig(targetSpigotVelocityMs = it.toDouble()) }
+            valueRange = spigotMinV..spigotMaxV,
+            onValueChange = { viewModel.updateSpigotCalcConfig(targetSpigotVelocityMs = it.toDouble()) },
+            helperText = "Permissible code envelope: ${fmt1(res.codeMinSpigotVelocityMs)}–${fmt1(res.codeMaxSpigotVelocityMs)} m/s (${res.optimumCodeBasisLabel})"
         )
 
         Row(
@@ -457,7 +691,7 @@ fun SpigotSizeCalculatorCard(
                 label = "Circular Collar",
                 value = "${res.spigotCount} × Ø${res.circularDiameterMm}",
                 unit = "mm",
-                subLabel = "${fmt2(res.circularVelocityMs)} m/s • Loss ${res.collarPressureDropPa} Pa",
+                subLabel = "${fmt2(res.circularVelocityMs)} m/s (Opt ${fmt1(res.optimumSpigotVelocityMs)}) • ${res.collarPressureDropPa} Pa",
                 accentColor = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.weight(1f).testTag("spigot_calc_circ_tile")
             )
@@ -472,10 +706,327 @@ fun SpigotSizeCalculatorCard(
         }
         Spacer(Modifier.height(6.dp))
         Text(
+            text = res.velocityStatusNote,
+            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+            color = velBadgeColor
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
             text = res.collarSpecNote,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun PressureDropCalculatorCard(
+    uiState: HoodCalculatorUiState,
+    viewModel: HoodCalculatorViewModel
+) {
+    val res = uiState.bundle.pressureDropResult ?: return
+    val cfg = uiState.pressureDropConfig
+    val engColors = LocalEngineeringColors.current
+
+    EngineeringSectionCard(
+        title = "Pressure Drop Calculator (Darcy-Weisbach & Fittings)",
+        icon = Icons.Outlined.Speed,
+        trailing = {
+            Surface(
+                shape = RoundedCornerShape(50),
+                color = engColors.royalGoldSoft,
+                border = BorderStroke(1.dp, engColors.royalGold)
+            ) {
+                Text(
+                    text = "TSP ${res.calculatedFanTspPa} Pa",
+                    style = MonoMetricStyle.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                )
+            }
+        }
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Link Active Hood & Sized Duct (${res.ductSpecLabel})",
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
+                )
+                Text(
+                    text = "${fmt0(res.airflowM3h)} m³/h • ${fmt0(res.airflowLs)} L/s • ${fmt0(res.airflowCfm)} CFM • ${fmt2(res.ductVelocityMs)} m/s",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Switch(
+                checked = cfg.useActiveHoodAndDuct,
+                onCheckedChange = { viewModel.updatePressureDropConfig(useActiveHoodAndDuct = it) },
+                modifier = Modifier.testTag("pressure_drop_auto_link_switch")
+            )
+        }
+
+        if (!cfg.useActiveHoodAndDuct) {
+            ParameterSlider(
+                label = "Custom System Airflow",
+                value = cfg.customFlowM3h.toFloat().coerceIn(400f, 50000f),
+                valueText = "${fmt0(cfg.customFlowM3h)} m³/h",
+                valueRange = 400f..50000f,
+                onValueChange = { viewModel.updatePressureDropConfig(customFlowM3h = it.toDouble()) }
+            )
+        }
+
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = "Duct Material & Wall Roughness",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.height(6.dp))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            DuctMaterialType.entries.forEach { mat ->
+                FilterChip(
+                    selected = cfg.ductMaterial == mat,
+                    onClick = { viewModel.updatePressureDropConfig(ductMaterial = mat) },
+                    label = { Text(mat.shortLabel) },
+                    modifier = Modifier.testTag("dp_material_${mat.name.lowercase()}")
+                )
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = "Discharge Termination Fitting",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.height(6.dp))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            DuctTerminationType.entries.forEach { term ->
+                FilterChip(
+                    selected = cfg.terminationType == term,
+                    onClick = { viewModel.updatePressureDropConfig(terminationType = term) },
+                    label = { Text(term.shortLabel) },
+                    modifier = Modifier.testTag("dp_termination_${term.name.lowercase()}")
+                )
+            }
+        }
+
+        ParameterSlider(
+            label = "Total Straight Duct & Riser Run",
+            value = cfg.straightDuctLengthM.toFloat().coerceIn(2f, 150f),
+            valueText = "${cfg.straightDuctLengthM.toInt()} m (${fmt2(res.frictionLossPaPerM)} Pa/m)",
+            valueRange = 2f..150f,
+            onValueChange = { viewModel.updatePressureDropConfig(straightDuctLengthM = it.toDouble()) }
+        )
+
+        ParameterSlider(
+            label = "Exhaust Gas Temperature (Density Correction)",
+            value = cfg.exhaustGasTempC.toFloat().coerceIn(20f, 150f),
+            valueText = "${cfg.exhaustGasTempC} °C (ρ ${fmt2(res.airDensityKgM3)} kg/m³)",
+            valueRange = 20f..150f,
+            onValueChange = { viewModel.updatePressureDropConfig(exhaustGasTempC = it.toInt()) }
+        )
+
+        ParameterSlider(
+            label = "Engineering Safety Margin",
+            value = cfg.safetyMarginPct.toFloat().coerceIn(0f, 25f),
+            valueText = "${cfg.safetyMarginPct}% (+${res.externalDuctSafetyBufferPa} Pa)",
+            valueRange = 0f..25f,
+            onValueChange = { viewModel.updatePressureDropConfig(safetyMarginPct = it.toInt()) }
+        )
+
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = "Fittings & Dampers Schedule",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.height(4.dp))
+        FittingStepperRow(
+            label = "90° Elbows (K = 0.35)",
+            count = cfg.elbows90Count,
+            tagPrefix = "dp_90_elbow",
+            onChange = { viewModel.updatePressureDropConfig(elbows90Count = it) }
+        )
+        FittingStepperRow(
+            label = "45° Elbows (K = 0.20)",
+            count = cfg.elbows45Count,
+            tagPrefix = "dp_45_elbow",
+            onChange = { viewModel.updatePressureDropConfig(elbows45Count = it) }
+        )
+        FittingStepperRow(
+            label = "Branches / Tees (K = 0.55)",
+            count = cfg.teesOrBranchesCount,
+            tagPrefix = "dp_tees",
+            onChange = { viewModel.updatePressureDropConfig(teesOrBranchesCount = it) }
+        )
+        FittingStepperRow(
+            label = "Transitions & Dampers",
+            count = cfg.transitionsCount + cfg.volumeDampersCount,
+            tagPrefix = "dp_trans_damp",
+            onChange = { nextTotal ->
+                val damp = cfg.volumeDampersCount.coerceAtMost(nextTotal)
+                val trans = (nextTotal - damp).coerceAtLeast(0)
+                viewModel.updatePressureDropConfig(transitionsCount = trans, volumeDampersCount = damp)
+            }
+        )
+
+        Spacer(Modifier.height(6.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            FilterChip(
+                selected = cfg.includeHoodAndFilterDp,
+                onClick = { viewModel.updatePressureDropConfig(includeHoodAndFilterDp = !cfg.includeHoodAndFilterDp) },
+                label = { Text("Incl. Hood ΔP (${res.hoodAndFilterDropPa} Pa)") },
+                modifier = Modifier.weight(1f).testTag("dp_toggle_hood")
+            )
+            FilterChip(
+                selected = cfg.includePcuStagesDp,
+                onClick = { viewModel.updatePressureDropConfig(includePcuStagesDp = !cfg.includePcuStagesDp) },
+                label = { Text("Incl. PCU ΔP (${res.pcuInternalDropPa} Pa)") },
+                modifier = Modifier.weight(1f).testTag("dp_toggle_pcu")
+            )
+        }
+
+        Spacer(Modifier.height(10.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            MetricReadoutTile(
+                label = "Duct + Fittings Loss",
+                value = "${res.totalExternalDuctAndFittingsPa}",
+                unit = "Pa",
+                subLabel = "Straight ${res.straightDuctLossPa} + Fit ${res.fittingsAndSpigotLossPa} Pa",
+                accentColor = MaterialTheme.colorScheme.secondary,
+                modifier = Modifier.weight(1f).testTag("dp_external_duct_tile")
+            )
+            MetricReadoutTile(
+                label = "System ESP / TSP",
+                value = "${res.calculatedFanEspPa} / ${res.calculatedFanTspPa}",
+                unit = "Pa",
+                subLabel = "ESP ${fmt2(res.calculatedFanEspInWg)} / TSP ${fmt2(res.calculatedFanTspInWg)} in.w.g.",
+                accentColor = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.weight(1f).testTag("dp_fan_tsp_tile")
+            )
+        }
+
+        Spacer(Modifier.height(8.dp))
+        Surface(
+            shape = MaterialTheme.shapes.small,
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Text(
+                    text = "ITEMIZED STATIC PRESSURE LOSS SCHEDULE",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.primary
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                res.breakdownLines.forEach { line ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = line.componentName,
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = line.detailSpec,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Text(
+                            text = "${line.pressureDropPa} Pa (${line.sharePct}%)",
+                            style = MonoMetricStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                res.complianceNotes.forEach { n ->
+                    Text(
+                        text = "• $n",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+        Button(
+            onClick = { viewModel.applyPressureDropToPcu() },
+            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .testTag("apply_pressure_drop_to_pcu_button")
+        ) {
+            Text("Apply ${res.totalExternalDuctAndFittingsPa} Pa Duct Loss to PCU ESP")
+        }
+    }
+}
+
+@Composable
+private fun FittingStepperRow(
+    label: String,
+    count: Int,
+    tagPrefix: String,
+    onChange: (Int) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f)
+        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(
+                onClick = { onChange((count - 1).coerceAtLeast(0)) },
+                modifier = Modifier.size(48.dp).testTag("${tagPrefix}_minus")
+            ) {
+                Icon(Icons.Outlined.Remove, contentDescription = "Decrease $label")
+            }
+            Text(
+                text = "$count",
+                style = MonoMetricStyle.copy(fontSize = 14.sp, fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.primary
+            )
+            IconButton(
+                onClick = { onChange((count + 1).coerceAtMost(25)) },
+                modifier = Modifier.size(48.dp).testTag("${tagPrefix}_plus")
+            ) {
+                Icon(Icons.Outlined.Add, contentDescription = "Increase $label")
+            }
+        }
     }
 }
 

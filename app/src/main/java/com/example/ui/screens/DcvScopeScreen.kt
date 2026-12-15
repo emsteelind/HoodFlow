@@ -53,10 +53,13 @@ import com.example.domain.PcuFanType
 import com.example.domain.PreFilterType
 import com.example.ui.HoodCalculatorUiState
 import com.example.ui.HoodCalculatorViewModel
+import com.example.ui.components.DuctSizingCalculatorCard
 import com.example.ui.components.EngineeringSectionCard
 import com.example.ui.components.MetricReadoutTile
 import com.example.ui.components.MultiKitchenFahuAndBmsSection
 import com.example.ui.components.ParameterSlider
+import com.example.ui.components.PressureDropCalculatorCard
+import com.example.ui.components.SpigotSizeCalculatorCard
 import com.example.ui.theme.LocalEngineeringColors
 import com.example.ui.theme.MonoMetricStyle
 import java.util.Locale
@@ -556,7 +559,31 @@ fun DcvScopeScreen(
                 }
             }
 
-            // 0B. Dedicated Kitchen PCU/FAHU, Building-Shared FAHU & BMS/Fire Code I/O Schedule
+            // 0A. Duct Size Calculator & Velocity Selector (PCU Navigation Area)
+            item {
+                DuctSizingCalculatorCard(
+                    uiState = uiState,
+                    viewModel = viewModel
+                )
+            }
+
+            // 0B. Pressure Drop Calculator (Darcy-Weisbach Duct + Fittings + Hood + PCU)
+            item {
+                PressureDropCalculatorCard(
+                    uiState = uiState,
+                    viewModel = viewModel
+                )
+            }
+
+            // 0C. Hood Spigot Size & Code-Based Optimum Exhaust Spigot Velocity Calculator
+            item {
+                SpigotSizeCalculatorCard(
+                    uiState = uiState,
+                    viewModel = viewModel
+                )
+            }
+
+            // 0D. Dedicated Kitchen PCU/FAHU, Building-Shared FAHU & BMS/Fire Code I/O Schedule
             item {
                 MultiKitchenFahuAndBmsSection(
                     uiState = uiState,
@@ -721,7 +748,7 @@ fun DcvScopeScreen(
                 }
             }
 
-            // 2. Supply Air Summary Banner (BOH vs Open Kitchen)
+            // 2. Supply Air Summary Banner (BOH 15% Negative Pressure vs Open Kitchen Work-Area & Transfer Air)
             item {
                 EngineeringSectionCard(
                     title = "Supply Air Provision — ${supply.kitchenLayout.shortLabel}",
@@ -734,9 +761,23 @@ fun DcvScopeScreen(
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = "Mechanical Supply: ${fmt0(supply.mechanicalSupplyM3h)} m³/h (${fmt0(supply.mechanicalSupplyCfm)} CFM) | Transfer Air: ${fmt0(supply.transferAirM3h)} m³/h | Target Pressure: ${supply.targetNegativePressurePa}",
+                        text = "Mechanical Supply (${supply.mechanicalSupplyPct}%): ${fmt0(supply.mechanicalSupplyM3h)} m³/h (${fmt0(supply.mechanicalSupplyLs)} L/s • ${fmt0(supply.mechanicalSupplyCfm)} CFM) | Transfer Air (${supply.negativePressurePct}%): ${fmt0(supply.transferAirM3h)} m³/h (${fmt0(supply.transferAirLs)} L/s) | Pressure: ${supply.targetNegativePressurePa}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (supply.supplyThroughHood) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "Supply Through Hood: ${fmt0(supply.hoodIntegratedSupplyM3h)} m³/h (${fmt0(supply.hoodIntegratedSupplyLs)} L/s • ${fmt0(supply.hoodIntegratedSupplyCfm)} CFM @ ${String.format(Locale.US, "%.2f", supply.hoodIntegratedSlotVelocityMs)} m/s) • Room Diffusers: ${fmt0(supply.roomDiffuserRemainingSupplyM3h)} m³/h",
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = supply.airflowBalanceGuidance,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface
                     )
                 }
             }

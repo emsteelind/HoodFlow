@@ -44,7 +44,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.domain.AppExperienceMode
 import com.example.domain.DimensionUnitSystem
+import com.example.domain.WorkspaceViewMode
 import com.example.ui.HoodCalculatorUiState
 import com.example.ui.HoodCalculatorViewModel
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -124,25 +126,51 @@ fun HoodStudioScreen(
                         }
                     }
 
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .clickable { viewModel.setShowComparisonInStudio(!showComparison) }
-                            .padding(start = 8.dp)
-                    ) {
-                        Text(
-                            text = "Compare",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = if (showComparison) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Switch(
-                            checked = showComparison,
-                            onCheckedChange = { viewModel.setShowComparisonInStudio(it) },
+                    if (uiState.experienceMode == AppExperienceMode.CONSULTANT) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                             modifier = Modifier
-                                .testTag("studio_show_comparison_switch")
-                                .semantics { contentDescription = "Show or hide code comparison in Hood Studio" }
+                                .heightIn(min = 48.dp)
+                                .clickable { viewModel.setShowComparisonInStudio(!showComparison) }
+                                .padding(start = 8.dp)
+                        ) {
+                            Text(
+                                text = "Compare",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (showComparison) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Switch(
+                                checked = showComparison,
+                                onCheckedChange = { viewModel.setShowComparisonInStudio(it) },
+                                modifier = Modifier
+                                    .testTag("studio_show_comparison_switch")
+                                    .semantics { contentDescription = "Show or hide code comparison in Hood Studio" }
+                            )
+                        }
+                    }
+                }
+
+                // Quick Scroll Down vs Sliding Pages Layout Switcher
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    WorkspaceViewMode.entries.forEach { vmMode ->
+                        val active = uiState.workspaceViewMode == vmMode
+                        FilterChip(
+                            selected = active,
+                            onClick = { viewModel.setWorkspaceViewMode(vmMode) },
+                            label = {
+                                Text(
+                                    text = vmMode.shortLabel,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold)
+                                )
+                            },
+                            modifier = Modifier.testTag("studio_layout_${vmMode.name.lowercase()}")
                         )
                     }
                 }

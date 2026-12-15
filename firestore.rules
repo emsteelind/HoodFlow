@@ -1,0 +1,125 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        (
+          request.auth.token.email == "sales@emsteel.ae" &&
+          request.auth.token.email_verified == true
+        )
+      );
+    }
+
+    function hasValidVerifiedEmail(expectedEmail) {
+      return isSignedIn() &&
+        request.auth.token.email_verified == true &&
+        request.auth.token.email == expectedEmail;
+    }
+
+    function validProjectData(userId, projectId) {
+      let data = request.resource.data;
+      return data.keys().hasAll(['projectId', 'ownerUid', 'projectName', 'snapshotJson', 'updatedAt']) &&
+        data.projectId == projectId &&
+        data.ownerUid == userId &&
+        data.projectName is string &&
+        data.projectName.size() >= 1 &&
+        data.projectName.size() <= 160 &&
+        data.snapshotJson is string &&
+        data.snapshotJson.size() >= 2 &&
+        data.snapshotJson.size() <= 900000;
+    }
+
+    // Bootstrapped admin marker documents
+    match /admins/{uid} {
+      allow read: if isOwner(uid) || isAdmin();
+      allow write: if isAdmin();
+    }
+
+    // User profile document: owner can read/create/update non-elevated profile fields, cannot self-elevate role
+    match /users/{userId} {
+      allow read: if isOwner(userId) || isAdmin();
+
+      allow create: if isOwner(userId) &&
+        request.resource.data.keys().hasAll(['uid', 'email', 'role', 'updatedAt']) &&
+        request.resource.data.uid == userId &&
+        (
+          isAdmin() ||
+          request.resource.data.role in ['user', 'consultant']
+        );
+
+      allow update: if isOwner(userId) &&
+        request.resource.data.uid == resource.data.uid &&
+        (
+          isAdmin() ||
+          request.resource.data.role == resource.data.role
+        );
+
+      allow delete: if isAdmin();
+
+      // Saved cloud-synced engineering projects owned strictly by userId
+      match /projects/{projectId} {
+        allow read: if isOwner(userId) || isAdmin();
+        allow create: if isOwner(userId) && validProjectData(userId, projectId);
+        allow update: if isOwner(userId) &&
+          validProjectData(userId, projectId) &&
+          request.resource.data.ownerUid == resource.data.ownerUid;
+        allow delete: if isOwner(userId) || isAdmin();
+      }
+    }
+
+    // Online assigned-user validation allowlist (keyed by lowercase email)
+    match /assigned_users/{emailKey} {
+      allow read: if isAdmin() || hasValidVerifiedEmail(emailKey);
+      allow create, update: if isAdmin() &&
+        request.resource.data.keys().hasAll(['email', 'assignedRole', 'active', 'updatedAt']) &&
+        request.resource.data.email == emailKey &&
+        request.resource.data.assignedRole in ['USER', 'CONSULTANT'] &&
+        request.resource.data.active is bool;
+      allow delete: if isAdmin();
+    }
+
+    // Pending signup verification requests (requester can create/read own PENDING entry; Admin manages all)
+    match /access_requests/{emailKey} {
+      allow get: if isAdmin() || hasValidVerifiedEmail(emailKey);
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() || (
+        hasValidVerifiedEmail(emailKey) &&
+        request.resource.data.keys().hasAll(['email', 'uid', 'status', 'requestedAt']) &&
+        request.resource.data.email == emailKey &&
+        request.resource.data.uid == request.auth.uid &&
+        request.resource.data.status == 'PENDING'
+      );
+      allow delete: if isAdmin();
+    }
+
+    // Owner-only project archive (authenticated users may write their own submission; ONLY owner/admin can read or list)
+    match /owner_submissions/{submissionId} {
+      allow get, list, delete: if isAdmin();
+      allow create, update: if isSignedIn() &&
+        request.auth.token.email_verified == true &&
+        request.resource.data.keys().hasAll(['submissionId', 'submittedByUid', 'projectName', 'snapshotJson', 'submittedAt']) &&
+        request.resource.data.submissionId == submissionId &&
+        request.resource.data.submittedByUid == request.auth.uid &&
+        request.resource.data.projectName is string &&
+        request.resource.data.projectName.size() >= 1 &&
+        request.resource.data.projectName.size() <= 160 &&
+        request.resource.data.snapshotJson is string &&
+        request.resource.data.snapshotJson.size() >= 2 &&
+        request.resource.data.snapshotJson.size() <= 900000;
+    }
+
+    // Deny all unmatched paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

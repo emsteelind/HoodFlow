@@ -87,24 +87,28 @@ object PdfReportGenerator {
         val dcv = bundle.dcvResult
         val spigots = bundle.spigotSizing
         val pcu = bundle.pcuResult
+        val pd = bundle.pressureDropResult
         val summaryText = buildString {
             appendLine("Kitchen Hood Extraction Report — ${bundle.input.projectName}")
             appendLine("$CREATOR_BETA_LABEL | Position: ${bundle.input.hoodPositionNumber} | Tag: ${bundle.input.hoodTag}")
             appendLine("Engineer: ${bundle.input.engineerName.ifBlank { "—" }} | Client: ${bundle.input.clientName.ifBlank { "—" }}")
             appendLine("Jurisdiction: ${activeCountry.jurisdiction.countryName} (${activeCountry.jurisdiction.shortCode}) — ${activeCountry.jurisdiction.governingCodes}")
-            appendLine("Country Design Flow: ${fmt0(activeCountry.flowM3PerHour)} m³/h (${fmt0(activeCountry.flowCfm)} CFM)")
+            appendLine("Country Design Flow: ${fmt0(activeCountry.flowM3PerHour)} m³/h (${fmt0(activeCountry.flowCfm)} CFM / ${fmt0(activeCountry.flowLitersPerSec)} L/s)")
             appendLine("Standard: ${primary.standard.fullTitle} (${primary.standard.editionLabel})")
             appendLine("Hood Type: ${bundle.effectiveInput.hoodType.label} | Treatment: ${bundle.effectiveInput.treatmentOption.label} (${bundle.hoodPressureDropPa} Pa)")
-            appendLine("Extraction Flow: ${fmt0(primary.flowM3PerHour)} m³/h | ${fmt0(primary.flowCfm)} CFM | ${fmt0(primary.flowLitersPerSec)} L/s")
-            appendLine("Velocities: Face ${fmt2(primary.faceVelocityMs)} m/s | Capture ${fmt2(primary.captureVelocityMs)} m/s | Duct ${fmt2(primary.ductVelocityMs)} m/s")
-            appendLine("Exhaust Spigots: ${spigots.exhaustSpigotCount}× Ø${spigots.exhaustCircularDiameterMm} mm / ${spigots.exhaustRectWidthMm}×${spigots.exhaustRectHeightMm} mm (Opt ${fmt1(spigots.optimumExhaustSpigotVelocityMs)} m/s, Max Main ≤ ${fmt1(spigots.maxMainExhaustDuctVelocityMs)} m/s)")
-            appendLine("Supply Spigots: ${spigots.supplySpigotCount}× Ø${spigots.supplyCircularDiameterMm} mm / ${spigots.supplyRectWidthMm}×${spigots.supplyRectHeightMm} mm (Opt ${fmt1(spigots.optimumSupplySpigotVelocityMs)} m/s, Max Main ≤ ${fmt1(spigots.maxMainSupplyDuctVelocityMs)} m/s)")
-            appendLine("Supply Air (${supply.kitchenLayout.shortLabel}): ${fmt0(supply.mechanicalSupplyM3h)} m³/h (${fmt0(supply.mechanicalSupplyCfm)} CFM)")
+            appendLine("Required Hood Exhaust: ${fmt0(primary.flowM3PerHour)} m³/h | ${fmt0(primary.flowLitersPerSec)} L/s | ${fmt0(primary.flowCfm)} CFM | ${fmt2(primary.ductVelocityMs)} m/s")
+            appendLine("Optimum Velocities: Main Duct Opt ${fmt1(primary.optimumDuctVelocityMs)} m/s | Hood Spigot Opt ${fmt1(spigots.optimumExhaustSpigotVelocityMs)} m/s (Face ${fmt2(primary.faceVelocityMs)} m/s, Capture ${fmt2(primary.captureVelocityMs)} m/s)")
+            appendLine("Exhaust Spigots: ${spigots.exhaustSpigotCount}× Ø${spigots.exhaustCircularDiameterMm} mm / ${spigots.exhaustRectWidthMm}×${spigots.exhaustRectHeightMm} mm (Opt ${fmt1(spigots.optimumExhaustSpigotVelocityMs)} m/s, Code ${fmt1(spigots.codeMinSpigotVelocityMs)}–${fmt1(spigots.codeMaxSpigotVelocityMs)} m/s)")
+            appendLine("Supply Flow (${supply.kitchenLayout.shortLabel}): ${fmt0(supply.mechanicalSupplyM3h)} m³/h | ${fmt0(supply.mechanicalSupplyLs)} L/s | ${fmt0(supply.mechanicalSupplyCfm)} CFM")
             if (supply.supplyThroughHood) {
-                appendLine("Hood-Integrated Supply: ${fmt0(supply.hoodIntegratedSupplyM3h)} m³/h (${fmt0(supply.hoodIntegratedSupplyCfm)} CFM @ ${fmt2(supply.hoodIntegratedSlotVelocityMs)} m/s)")
+                appendLine("Supply Through Hood: ${fmt0(supply.hoodIntegratedSupplyM3h)} m³/h | ${fmt0(supply.hoodIntegratedSupplyLs)} L/s | ${fmt0(supply.hoodIntegratedSupplyCfm)} CFM (@ ${fmt2(supply.hoodIntegratedSlotVelocityMs)} m/s)")
             }
+            appendLine("Pressure / Transfer Balance: ${supply.airflowBalanceHeadline} — ${supply.airflowBalanceGuidance}")
             if (dcv.enabled) {
                 appendLine("DCV: ${dcv.technology.shortLabel} | Idle ${fmt0(dcv.idleFlowM3h)} m³/h (${dcv.turndownPercent}%) | ~${dcv.estimatedFanEnergySavingsPercent}% fan savings")
+            }
+            if (pd != null) {
+                appendLine("Pressure Drop Calc: Ext Duct ${pd.totalExternalDuctAndFittingsPa} Pa | Fan ESP ${pd.calculatedFanEspPa} Pa (${fmt2(pd.calculatedFanEspInWg)} in.wg) | Fan TSP ${pd.calculatedFanTspPa} Pa")
             }
             appendLine("PCU (${pcu.numberOfHoodsConnected} Hoods): ${fmt0(pcu.totalExtractionFlowM3h)} m³/h | ESP ${pcu.externalStaticPressurePa} Pa | TSP ${pcu.totalStaticPressurePa} Pa | Size ${pcu.cabinetLengthMm}×${pcu.cabinetWidthMm}×${pcu.cabinetHeightMm} mm")
         }
@@ -327,40 +331,135 @@ object PdfReportGenerator {
         )
         y = 112f
 
-        // Primary Output Hero Metrics Box
-        val heroRect = RectF(MARGIN_X, y, PAGE_WIDTH - MARGIN_X, y + 106f)
+        // Primary Output Hero Metrics Box (Required Exhaust Units, Optimum Velocities, Supply Flow & Pressure Containment)
+        val pdHero = bundle.pressureDropResult
+        val dsHero = bundle.ductSizerResult
+        val heroRect = RectF(MARGIN_X, y, PAGE_WIDTH - MARGIN_X, y + 132f)
         canvas.drawRoundRect(heroRect, 6f, 6f, cardBgPaint)
         canvas.drawRoundRect(heroRect, 6f, 6f, borderPaint)
 
         val colW = CONTENT_WIDTH / 3f
-        canvas.drawText("EXTRACTION FLOW (m³/h)", MARGIN_X + 12f, y + 20f, labelPaint)
-        canvas.drawText("${fmt0(primary.flowM3PerHour)} m³/h", MARGIN_X + 12f, y + 40f, bigMetricPaint)
-        canvas.drawText("${fmt0(primary.flowLitersPerSec)} L/s  (${fmt2(primary.flowM3PerSec)} m³/s)", MARGIN_X + 12f, y + 56f, bodyPaint)
+        val smallBodyPaint = Paint(bodyPaint).apply { textSize = 7.9f }
+        val smallValPaint = Paint(valuePaint).apply { textSize = 8.1f }
 
-        val c2X = MARGIN_X + colW + 10f
-        canvas.drawText("EXTRACTION FLOW (CFM)", c2X, y + 20f, labelPaint)
-        canvas.drawText("${fmt0(primary.flowCfm)} CFM", c2X, y + 40f, bigMetricPaint)
-        canvas.drawText("Supply (${fmt0(input.makeUpAirRatio * 100)}%): ${fmt0(supply.mechanicalSupplyCfm)} CFM", c2X, y + 56f, bodyPaint)
+        // Column 1: Required Hood Exhaust (m3/h, L/s, CFM, m/s)
+        canvas.drawText("REQUIRED HOOD EXHAUST", MARGIN_X + 10f, y + 18f, labelPaint)
+        canvas.drawText("${fmt0(primary.flowM3PerHour)} m³/h", MARGIN_X + 10f, y + 36f, bigMetricPaint)
+        canvas.drawText("${fmt0(primary.flowLitersPerSec)} L/s  |  ${fmt0(primary.flowCfm)} CFM", MARGIN_X + 10f, y + 50f, smallValPaint)
+        canvas.drawText("Actual Duct: ${fmt2(primary.ductVelocityMs)} m/s (${fmt0(primary.ductVelocityFpm)} fpm)", MARGIN_X + 10f, y + 63f, smallBodyPaint)
 
-        val c3X = MARGIN_X + colW * 2f + 10f
-        canvas.drawText("DESIGN VELOCITIES (m/s)", c3X, y + 20f, labelPaint)
-        canvas.drawText("${fmt2(primary.ductVelocityMs)} m/s Duct", c3X, y + 40f, bigMetricPaint)
-        canvas.drawText("Face: ${fmt2(primary.faceVelocityMs)} m/s | Cap: ${fmt2(primary.captureVelocityMs)} m/s", c3X, y + 56f, bodyPaint)
+        // Column 2: Optimum Exhaust Velocities (Main & Hood Spigot)
+        val c2X = MARGIN_X + colW + 8f
+        canvas.drawText("OPTIMUM VELOCITY (CODES)", c2X, y + 18f, labelPaint)
+        canvas.drawText("${fmt1(spigots.optimumExhaustSpigotVelocityMs)} m/s Spigot", c2X, y + 36f, bigMetricPaint)
+        canvas.drawText("Main Duct Opt: ${fmt1(primary.optimumDuctVelocityMs)} m/s", c2X, y + 50f, smallValPaint)
+        canvas.drawText("Face ${fmt2(primary.faceVelocityMs)} | Cap ${fmt2(primary.captureVelocityMs)} m/s", c2X, y + 63f, smallBodyPaint)
 
-        canvas.drawLine(MARGIN_X + 10f, y + 68f, PAGE_WIDTH - MARGIN_X - 10f, y + 68f, borderPaint)
-        canvas.drawText("Governing Basis: ${primary.governingBasis}", MARGIN_X + 12f, y + 84f, valuePaint)
+        // Column 3: Supply Flow Rate + Supply Through Hood + Negative Pressure / Transfer Balance
+        val c3X = MARGIN_X + colW * 2f + 6f
+        canvas.drawText("SUPPLY FLOW (${supply.kitchenLayout.shortLabel.uppercase(Locale.US)})", c3X, y + 18f, labelPaint)
+        canvas.drawText("${fmt0(supply.mechanicalSupplyM3h)} m³/h", c3X, y + 36f, bigMetricPaint)
+        canvas.drawText("${fmt0(supply.mechanicalSupplyLs)} L/s  |  ${fmt0(supply.mechanicalSupplyCfm)} CFM", c3X, y + 50f, smallValPaint)
+        val col3Line3 = if (supply.supplyThroughHood) {
+            "Hood Supply: ${fmt0(supply.hoodIntegratedSupplyM3h)} m³/h (${fmt0(supply.hoodIntegratedSupplyCfm)} CFM)"
+        } else if (supply.kitchenLayout == com.example.domain.KitchenLayoutType.BACK_OF_HOUSE) {
+            "BOH ${supply.negativePressurePct}% Neg. Press: ${fmt0(supply.transferAirM3h)} m³/h"
+        } else {
+            "Work ${supply.recommendedWorkAreaSupplyPct}% + Transfer ${supply.recommendedDiningTransferAirPct}%"
+        }
+        canvas.drawText(col3Line3, c3X, y + 63f, smallBodyPaint)
+
+        canvas.drawLine(MARGIN_X + 10f, y + 73f, PAGE_WIDTH - MARGIN_X - 10f, y + 73f, borderPaint)
+        val pressureLine = supply.airflowBalanceHeadline
         canvas.drawText(
-            "Duct Status (${fmt0(primary.ductVelocityFpm)} fpm): ${primary.ductVelocityStatus.label}",
-            MARGIN_X + 12f,
-            y + 98f,
+            if (pressureLine.length > 84) pressureLine.take(82) + "…" else pressureLine,
+            MARGIN_X + 10f,
+            y + 87f,
+            smallValPaint
+        )
+        canvas.drawText(
+            "Governing Basis: ${primary.governingBasis.let { if (it.length > 72) it.take(70) + "…" else it }}",
+            MARGIN_X + 10f,
+            y + 101f,
+            smallBodyPaint
+        )
+        val ductAndPdStrip = buildString {
+            append("Status: ${primary.ductVelocityStatus.label}")
+            if (dsHero != null) {
+                append("  |  Sized @ ${fmt1(dsHero.targetVelocityMs)} m/s: Ø${dsHero.recommendedCircularDiameterMm}mm / ${dsHero.recommendedRectWidthMm}×${dsHero.recommendedRectHeightMm}mm")
+            }
+            if (pdHero != null) {
+                append("  |  ESP ${pdHero.calculatedFanEspPa} Pa")
+            }
+        }
+        canvas.drawText(
+            if (ductAndPdStrip.length > 94) ductAndPdStrip.take(92) + "…" else ductAndPdStrip,
+            MARGIN_X + 10f,
+            y + 117f,
             statusPaint
         )
-        y += 120f
+        y += 146f
+
+        // Highlighted User Interventions / Modified General Notes Banner (both Summary & Detailed)
+        if (bundle.userInterventionNotes.isNotEmpty()) {
+            val warnBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#FEF3C7") }
+            val warnBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#D97706")
+                style = Paint.Style.STROKE
+                strokeWidth = 1.4f
+            }
+            val warnTitlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#92400E")
+                textSize = 9.5f
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            }
+            val warnBodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#78350F")
+                textSize = 8.1f
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+            }
+            val warnBoldPaint = Paint(warnBodyPaint).apply {
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            }
+
+            ensureSpace(58f)
+            val bannerTop = y
+            canvas.drawRoundRect(
+                RectF(MARGIN_X, bannerTop, PAGE_WIDTH - MARGIN_X, bannerTop + 20f),
+                4f,
+                4f,
+                warnBgPaint
+            )
+            canvas.drawRoundRect(
+                RectF(MARGIN_X, bannerTop, PAGE_WIDTH - MARGIN_X, bannerTop + 20f),
+                4f,
+                4f,
+                warnBorderPaint
+            )
+            canvas.drawText(
+                "⚠ HIGHLIGHTED USER INTERVENTIONS & MODIFIED GENERAL NOTES (${bundle.userInterventionNotes.size})",
+                MARGIN_X + 8f,
+                bannerTop + 13.5f,
+                warnTitlePaint
+            )
+            y = bannerTop + 28f
+            bundle.userInterventionNotes.forEachIndexed { idx, note ->
+                val badge = if (note.isCodeClamped) " [CODE-CLAMPED]" else ""
+                drawWrappedLines(
+                    "${idx + 1}. [${note.section}] ${note.parameterLabel}: ${note.previousValue} → ${note.newValue}$badge",
+                    warnBoldPaint,
+                    MARGIN_X + 6f
+                )
+                drawWrappedLines("   Modified General Note: ${note.engineeringImpact}", warnBodyPaint, MARGIN_X + 10f)
+                y += 2f
+            }
+            y += 6f
+        }
 
         // Section 1: Input Parameters Table
         if (sectionSelection.includeProjectInfo) {
-            ensureSpace(165f)
-            canvas.drawText("1. HOOD GEOMETRY, POSITION & COOKING DUTY", MARGIN_X, y, sectionPaint)
+            ensureSpace(220f)
+            canvas.drawText("1. HOOD GEOMETRY, POSITION, AIRFLOW BALANCE & OPTIMUM VELOCITIES", MARGIN_X, y, sectionPaint)
             y += 8f
             val ductSpec = when (input.ductShape) {
                 DuctShape.RECTANGULAR -> "${fmt0(input.ductWidthMm)} × ${fmt0(input.ductHeightMm)} mm Rect (${fmt3(primary.ductAreaM2)} m²)"
@@ -369,46 +468,70 @@ object PdfReportGenerator {
             val geom = bundle.installationGeometry
             val totalKitchensCount = bundle.multiKitchenResult?.totalKitchenCount ?: 1
             val totalProjectHoods = bundle.multiKitchenResult?.allKitchenSummaries?.sumOf { it.hoodCount } ?: 1
-            val paramRows = listOf(
-                "Facility Type" to compliancePack.facilityTypeTitle,
-                "Project / Client" to "${input.projectName.ifBlank { "Untitled" }}  |  Client: ${input.clientName.ifBlank { "—" }}",
-                "Consultant / KEC" to "${input.consultantName.ifBlank { "—" }}  |  KEC: ${input.equipmentContractorName.ifBlank { "—" }}",
-                "Project Scope" to "$totalKitchensCount Kitchen(s) / $totalProjectHoods Total Hood(s)  |  Active Pos: ${input.hoodPositionNumber.ifBlank { "POS-01" }} (${input.hoodTag.ifBlank { "KH-01" }})",
-                "Country / Jurisdiction" to "${activeCountry.jurisdiction.countryName} (${activeCountry.jurisdiction.shortCode}) — ${input.unitSystem.label}",
-                "Country Design Extract" to "${fmt0(activeCountry.flowM3PerHour)} m³/h (${fmt0(activeCountry.flowCfm)} CFM) @ ${fmt2(activeCountry.ductVelocityMs)} m/s",
-                "Selected Canopy Type" to input.hoodType.label,
-                "Treatment & Hood ΔP" to when (effective.hoodType) {
+            val supplyThroughHoodVal = if (supply.supplyThroughHood) {
+                "${fmt0(supply.hoodIntegratedSupplyM3h)} m³/h | ${fmt0(supply.hoodIntegratedSupplyLs)} L/s | ${fmt0(supply.hoodIntegratedSupplyCfm)} CFM (@ ${fmt2(supply.hoodIntegratedSlotVelocityMs)} m/s)"
+            } else {
+                "Disabled — 100% mechanical supply via kitchen room diffusers"
+            }
+            val pressureBalanceVal = if (supply.kitchenLayout == com.example.domain.KitchenLayoutType.BACK_OF_HOUSE) {
+                "BOH ${supply.negativePressurePct}% Negative Pressure (${fmt0(supply.transferAirM3h)} m³/h | ${fmt0(supply.transferAirLs)} L/s | ${fmt0(supply.transferAirCfm)} CFM transfer)"
+            } else {
+                "Open Kitchen: ${supply.recommendedWorkAreaSupplyPct}% (${fmt0(supply.recommendedWorkAreaSupplyM3h)} m³/h / ${fmt0(supply.recommendedWorkAreaSupplyCfm)} CFM) work area + ${supply.recommendedDiningTransferAirPct}% (${fmt0(supply.recommendedDiningTransferAirM3h)} m³/h) dining transfer"
+            }
+            val paramRows = buildList {
+                add("Facility Type" to compliancePack.facilityTypeTitle)
+                add("Project / Client" to "${input.projectName.ifBlank { "Untitled" }}  |  Client: ${input.clientName.ifBlank { "—" }}")
+                add("Consultant / KEC" to "${input.consultantName.ifBlank { "—" }}  |  KEC: ${input.equipmentContractorName.ifBlank { "—" }}")
+                add("Project Scope" to "$totalKitchensCount Kitchen(s) / $totalProjectHoods Total Hood(s)  |  Active Pos: ${input.hoodPositionNumber.ifBlank { "POS-01" }} (${input.hoodTag.ifBlank { "KH-01" }})")
+                add("Country / Jurisdiction" to "${activeCountry.jurisdiction.countryName} (${activeCountry.jurisdiction.shortCode}) — ${input.unitSystem.label}")
+                add("Required Hood Exhaust Flow" to "${fmt0(primary.flowM3PerHour)} m³/h  |  ${fmt0(primary.flowLitersPerSec)} L/s  |  ${fmt0(primary.flowCfm)} CFM  |  ${fmt2(primary.ductVelocityMs)} m/s")
+                add("Optimum Exhaust Velocities" to "Main Duct Opt ${fmt1(primary.optimumDuctVelocityMs)} m/s  |  Hood Spigot Opt ${fmt1(spigots.optimumExhaustSpigotVelocityMs)} m/s (${fmt1(spigots.codeMinSpigotVelocityMs)}–${fmt1(spigots.codeMaxSpigotVelocityMs)} m/s)")
+                add("Supply Flow Rate (${supply.kitchenLayout.shortLabel})" to "${fmt0(supply.mechanicalSupplyM3h)} m³/h  |  ${fmt0(supply.mechanicalSupplyLs)} L/s  |  ${fmt0(supply.mechanicalSupplyCfm)} CFM (${supply.mechanicalSupplyPct}%)")
+                add("Supply Through Hood" to supplyThroughHoodVal)
+                add("Kitchen Pressure & Transfer Air" to pressureBalanceVal)
+                add("Selected Canopy Type" to input.hoodType.label)
+                add("Treatment & Hood ΔP" to when (effective.hoodType) {
                     HoodType.CONDENSATE_HOOD -> "Type II Condensate Hood (${bundle.hoodPressureDropPa} Pa)"
                     HoodType.TYPE_II_HEAT_EXHAUST -> "Type II Heat/Steam Exhaust-Only (${bundle.hoodPressureDropPa} Pa)"
                     HoodType.VENTLESS_RECIRCULATING -> "Ventless 4-Stage Filter + UL 300 (${bundle.hoodPressureDropPa} Pa)"
                     else -> "${effective.treatmentOption.label} (${bundle.hoodPressureDropPa} Pa)"
-                },
-                "Suggested Hood Type" to "${rec.suggestedHoodType.label} (${rec.recommendedOverhangMm} mm DW172 overhang)",
-                "Equipment Footprint" to "${fmt0(rec.totalEquipmentLengthMm)} mm × ${fmt0(rec.maxEquipmentDepthMm)} mm",
-                "Hood Size (L × W × H)" to "${fmt2(effective.hoodLengthM)} m × ${fmt2(effective.hoodDepthM)} m × ${effective.hoodBodyHeightMm} mm (${fmt2(primary.canopyFaceAreaM2)} m²)${if (input.autoSizeHoodFromEquipment) " [Auto]" else ""}",
-                "Install Height & Clearance" to "${fmt2(geom.installationHeightAfflM)} m AFFL  |  Clearance H = ${fmt2(geom.clearanceHeightM)} m  |  +${fmt0(effective.overhangM * 1000)} mm OH",
-                "RCP Ceiling & Interface" to "${fmt2(geom.rcpCeilingHeightAfflM)} m AFFL  |  ${geom.rcpIntersectionType.shortLabel}",
-                "Method of Installation" to geom.methodOfInstallationTitle,
-                "Open Perimeter / Curtain" to "${fmt2(primary.openPerimeterM)} m  |  Area: ${fmt2(primary.openCurtainAreaM2)} m²",
-                "Cooking Duty & Fuel" to "${input.duty.label} • ${input.fuelType.label}",
-                "Connected Thermal Load" to "${fmt1(input.effectiveConnectedKw)} kW (φ = ${fmt2(input.simultaneityFactor)}, Q_c = ${fmt1(primary.sensibleConvectiveKw)} kW)",
-                "Exhaust Duct Sizing" to ductSpec
-            )
+                })
+                add("Suggested Hood Type" to "${rec.suggestedHoodType.label} (${rec.recommendedOverhangMm} mm DW172 overhang)")
+                add("Equipment Footprint" to "${fmt0(rec.totalEquipmentLengthMm)} mm × ${fmt0(rec.maxEquipmentDepthMm)} mm")
+                add("Hood Size (L × W × H)" to "${fmt2(effective.hoodLengthM)} m × ${fmt2(effective.hoodDepthM)} m × ${effective.hoodBodyHeightMm} mm (${fmt2(primary.canopyFaceAreaM2)} m²)${if (input.autoSizeHoodFromEquipment) " [Auto]" else ""}")
+                add("Install Height & Clearance" to "${fmt2(geom.installationHeightAfflM)} m AFFL  |  Clearance H = ${fmt2(geom.clearanceHeightM)} m  |  +${fmt0(effective.overhangM * 1000)} mm OH")
+                add("RCP Ceiling & Interface" to "${fmt2(geom.rcpCeilingHeightAfflM)} m AFFL  |  ${geom.rcpIntersectionType.shortLabel}")
+                add("Method of Installation" to geom.methodOfInstallationTitle)
+                add("Open-Sides Exposure Factor" to "${geom.openSidesSummary} (${fmt2(geom.openSidesFactor)}×)")
+                add("Open Perimeter / Curtain" to "${fmt2(primary.openPerimeterM)} m  |  Area: ${fmt2(primary.openCurtainAreaM2)} m²")
+                add("Cooking Duty & Fuel" to "${input.duty.label} • ${input.fuelType.label}")
+                add("Connected Thermal Load" to "${fmt1(input.effectiveConnectedKw)} kW (φ = ${fmt2(input.simultaneityFactor)}, Q_c = ${fmt1(primary.sensibleConvectiveKw)} kW)")
+                add("Exhaust Duct Input" to ductSpec)
+                if (dsHero != null) {
+                    add("Duct Sizer (${fmt1(dsHero.targetVelocityMs)} m/s)" to "Circular Ø${dsHero.recommendedCircularDiameterMm} mm (${fmt2(dsHero.circularVelocityMs)} m/s) | Rect ${dsHero.recommendedRectWidthMm}×${dsHero.recommendedRectHeightMm} mm (${fmt2(dsHero.frictionLossPaPerM)} Pa/m)")
+                }
+                if (pdHero != null) {
+                    add("System Pressure Drop Calc" to "Ext Duct ${pdHero.totalExternalDuctAndFittingsPa} Pa | Fan ESP ${pdHero.calculatedFanEspPa} Pa (${fmt2(pdHero.calculatedFanEspInWg)} in.wg) | TSP ${pdHero.calculatedFanTspPa} Pa")
+                }
+            }
             val tableTop = y
-            val rowH = 15.5f
+            val rowH = 15.0f
             val tableBottom = tableTop + paramRows.size * rowH + 6f
-            canvas.drawRect(MARGIN_X, tableTop, PAGE_WIDTH - MARGIN_X, tableBottom, whitePaint)
-            canvas.drawRect(MARGIN_X, tableTop, PAGE_WIDTH - MARGIN_X, tableBottom, borderPaint)
+            ensureSpace(tableBottom - tableTop + 14f)
+            val actualTableTop = y
+            val actualTableBottom = actualTableTop + paramRows.size * rowH + 6f
+            canvas.drawRect(MARGIN_X, actualTableTop, PAGE_WIDTH - MARGIN_X, actualTableBottom, whitePaint)
+            canvas.drawRect(MARGIN_X, actualTableTop, PAGE_WIDTH - MARGIN_X, actualTableBottom, borderPaint)
             paramRows.forEachIndexed { idx, (k, v) ->
-                val ry = tableTop + 12.5f + idx * rowH
+                val ry = actualTableTop + 12.0f + idx * rowH
                 if (idx % 2 == 1) {
-                    canvas.drawRect(MARGIN_X + 1f, ry - 10.5f, PAGE_WIDTH - MARGIN_X - 1f, ry + 4f, cardBgPaint)
+                    canvas.drawRect(MARGIN_X + 1f, ry - 10.0f, PAGE_WIDTH - MARGIN_X - 1f, ry + 4f, cardBgPaint)
                 }
                 canvas.drawText(k, MARGIN_X + 8f, ry, labelPaint)
-                val displayVal = if (v.length > 68) v.take(66) + "…" else v
+                val displayVal = if (v.length > 74) v.take(72) + "…" else v
                 canvas.drawText(displayVal, MARGIN_X + 150f, ry, valuePaint)
             }
-            y = tableBottom + 14f
+            y = actualTableBottom + 14f
         }
 
         // Section 1B: Architectural Hood Elevation, Method of Installation & RCP Intersection Graphic
@@ -438,18 +561,39 @@ object PdfReportGenerator {
 
         if (!isSummaryMode) {
 
-        // Section 2: Supply Air Details (BOH vs Open Kitchen)
-        ensureSpace(95f)
-        canvas.drawText("2. KITCHEN SUPPLY AIR DETAILS (${supply.kitchenLayout.shortLabel.uppercase(Locale.US)})", MARGIN_X, y, sectionPaint)
+        // Section 2: Supply Air Details (BOH 15% Negative Pressure vs Open Kitchen Work-Area & Fine-Dining Transfer)
+        ensureSpace(115f)
+        canvas.drawText("2. KITCHEN SUPPLY AIR, NEGATIVE PRESSURE & TRANSFER AIR BALANCE", MARGIN_X, y, sectionPaint)
         y += 14f
-        drawWrappedLines("• Kitchen Layout: ${supply.kitchenLayout.label} | Target Pressure: ${supply.targetNegativePressurePa}", valuePaint)
-        drawWrappedLines("• Mechanical Supply (${fmt0(input.makeUpAirRatio * 100)}%): ${fmt0(supply.mechanicalSupplyM3h)} m³/h (${fmt0(supply.mechanicalSupplyCfm)} CFM / ${fmt0(supply.mechanicalSupplyLs)} L/s)", bodyPaint)
-        drawWrappedLines("• Transfer / Infiltration Balance: ${fmt0(supply.transferAirM3h)} m³/h (${fmt0(supply.transferAirCfm)} CFM) | Supply Temp: ${supply.designTempC}", bodyPaint)
-        drawWrappedLines("• Delivery Method: ${supply.deliveryMethod.label} (Max Diffuser Terminal Vel: ≤ ${fmt2(supply.maxTerminalDiffuserVelocityMs)} m/s, Supply Duct Area ~${fmt3(supply.recommendedSupplyDuctAreaM2)} m²)", bodyPaint)
-        if (supply.supplyThroughHood) {
-            drawWrappedLines("• Supply Air Provided Through Hood: YES — Optimum Hood-Integrated Supply: ${fmt0(supply.hoodIntegratedSupplyM3h)} m³/h (${fmt0(supply.hoodIntegratedSupplyCfm)} CFM / ${fmt0(supply.hoodIntegratedSupplyLs)} L/s @ ${fmt2(supply.hoodIntegratedSlotVelocityMs)} m/s, ${supply.hoodIntegratedSupplySharePct}% share); Room Diffuser Balance: ${fmt0(supply.roomDiffuserRemainingSupplyM3h)} m³/h (${fmt0(supply.roomDiffuserRemainingSupplyCfm)} CFM).", valuePaint)
+        drawWrappedLines(
+            "• Required Hood Exhaust: ${fmt0(primary.flowM3PerHour)} m³/h (${fmt0(primary.flowLitersPerSec)} L/s | ${fmt0(primary.flowCfm)} CFM @ ${fmt2(primary.ductVelocityMs)} m/s) | Opt Duct ${fmt1(primary.optimumDuctVelocityMs)} m/s | Opt Spigot ${fmt1(spigots.optimumExhaustSpigotVelocityMs)} m/s",
+            valuePaint
+        )
+        drawWrappedLines("• Kitchen Layout & Containment: ${supply.kitchenLayout.label} | ${supply.airflowBalanceHeadline}", valuePaint)
+        drawWrappedLines(
+            "• Mechanical Supply Flow Rate (${supply.mechanicalSupplyPct}%): ${fmt0(supply.mechanicalSupplyM3h)} m³/h (${fmt0(supply.mechanicalSupplyLs)} L/s | ${fmt0(supply.mechanicalSupplyCfm)} CFM) | Target Pressure: ${supply.targetNegativePressurePa}",
+            valuePaint
+        )
+        if (supply.kitchenLayout == com.example.domain.KitchenLayoutType.BACK_OF_HOUSE) {
+            drawWrappedLines(
+                "• Back of House 15% Negative Pressure Containment: ${supply.negativePressurePct}% (${fmt0(supply.transferAirM3h)} m³/h | ${fmt0(supply.transferAirLs)} L/s | ${fmt0(supply.transferAirCfm)} CFM) inward transfer air — ${supply.airflowBalanceGuidance}",
+                bodyPaint
+            )
         } else {
-            drawWrappedLines("• Supply Air Provided Through Hood: NO (100% of mechanical supply via room diffusers).", bodyPaint)
+            drawWrappedLines(
+                "• Open Kitchen Work-Area Conditioned Supply (${supply.recommendedWorkAreaSupplyPct}%): ${fmt0(supply.recommendedWorkAreaSupplyM3h)} m³/h (${fmt0(supply.recommendedWorkAreaSupplyLs)} L/s | ${fmt0(supply.recommendedWorkAreaSupplyCfm)} CFM) @ ≤ ${fmt2(supply.maxTerminalDiffuserVelocityMs)} m/s near chef line.",
+                valuePaint
+            )
+            drawWrappedLines(
+                "• Fine-Dining Inward Transfer Air (${supply.recommendedDiningTransferAirPct}%): ${fmt0(supply.recommendedDiningTransferAirM3h)} m³/h (${fmt0(supply.recommendedDiningTransferAirLs)} L/s | ${fmt0(supply.recommendedDiningTransferAirCfm)} CFM) — ${supply.airflowBalanceGuidance}",
+                bodyPaint
+            )
+        }
+        drawWrappedLines("• Delivery Method: ${supply.deliveryMethod.label} (Max Terminal Vel ≤ ${fmt2(supply.maxTerminalDiffuserVelocityMs)} m/s | Supply Temp: ${supply.designTempC} | Supply Duct Area ~${fmt3(supply.recommendedSupplyDuctAreaM2)} m²)", bodyPaint)
+        if (supply.supplyThroughHood) {
+            drawWrappedLines("• Supply Air Provided Through Hood: YES — Hood-Integrated Supply: ${fmt0(supply.hoodIntegratedSupplyM3h)} m³/h (${fmt0(supply.hoodIntegratedSupplyLs)} L/s | ${fmt0(supply.hoodIntegratedSupplyCfm)} CFM @ ${fmt2(supply.hoodIntegratedSlotVelocityMs)} m/s slot, ${supply.hoodIntegratedSupplySharePct}% share); Room Diffuser Balance: ${fmt0(supply.roomDiffuserRemainingSupplyM3h)} m³/h (${fmt0(supply.roomDiffuserRemainingSupplyCfm)} CFM).", valuePaint)
+        } else {
+            drawWrappedLines("• Supply Air Provided Through Hood: NO (100% of mechanical supply delivered via room diffusers).", bodyPaint)
         }
         drawWrappedLines("• ${supply.countryShortCode} Climate & Weather Profile: ${supply.climateZoneTitle} (${supply.typicalWeatherRange})", valuePaint)
         drawWrappedLines("• Untreated Hood Induction Verdict: ${supply.untreatedInductionVerdict.label} | Max Safe Share: ${supply.maxSafeUntreatedInductionPct}% (${fmt0(supply.recommendedSafeInductionM3h)} m³/h / ${fmt0(supply.recommendedSafeInductionCfm)} CFM) @ ${supply.recommendedInductionTempRange}", valuePaint)
@@ -463,18 +607,21 @@ object PdfReportGenerator {
         }
         y += 8f
 
-        // Section 2B: Spigot Sizing & Main Duct Velocity Cross-Check
+        // Section 2B: Spigot Sizing & Optimum Exhaust Spigot Velocity Compliance
         ensureSpace(95f)
-        canvas.drawText("2B. SPIGOT SIZES (CIRCULAR / RECTANGULAR), VELOCITIES & HOOD CROSS-CHECK", MARGIN_X, y, sectionPaint)
+        canvas.drawText("2B. SPIGOT SIZES (CIRCULAR / RECTANGULAR), OPTIMUM VELOCITIES & CROSS-CHECK", MARGIN_X, y, sectionPaint)
         y += 14f
         drawWrappedLines(
             "• Exhaust Spigots (${spigots.exhaustSpigotCount}× @ ${fmt0(spigots.exhaustFlowPerSpigotM3h)} m³/h ea): Circular Ø${spigots.exhaustCircularDiameterMm} mm (${fmt2(spigots.exhaustCircularVelocityMs)} m/s)  |  Rectangular ${spigots.exhaustRectWidthMm} × ${spigots.exhaustRectHeightMm} mm (${fmt2(spigots.exhaustRectVelocityMs)} m/s)",
             valuePaint
         )
         drawWrappedLines(
-            "• Exhaust Velocity Limits: Optimum Spigot = ${fmt1(spigots.optimumExhaustSpigotVelocityMs)} m/s  |  Max Suggested Main Exhaust Duct = ≤ ${fmt1(spigots.maxMainExhaustDuctVelocityMs)} m/s  |  Hood Dimension Fit: ${if (spigots.exhaustHoodDimensionFitOk) "PASS" else "CHECK PLENUM"}",
+            "• Code Optimum Hood Spigot Velocity: ${fmt1(spigots.optimumExhaustSpigotVelocityMs)} m/s (Envelope ${fmt1(spigots.codeMinSpigotVelocityMs)}–${fmt1(spigots.codeMaxSpigotVelocityMs)} m/s | Max Main ≤ ${fmt1(spigots.maxMainExhaustDuctVelocityMs)} m/s)  |  Basis: ${spigots.optimumSpigotCodeBasis}",
             bodyPaint
         )
+        if (spigots.spigotVelocityComplianceNote.isNotBlank()) {
+            drawWrappedLines("  - Spigot Velocity Check: ${spigots.spigotVelocityComplianceNote}", bodyPaint)
+        }
         drawWrappedLines("  - ${spigots.exhaustCrossCheckNote}", bodyPaint)
         drawWrappedLines(
             "• Supply Spigots (${spigots.supplySpigotCount}× — ${spigots.supplySpigotSourceLabel}): Circular Ø${spigots.supplyCircularDiameterMm} mm (${fmt2(spigots.supplyCircularVelocityMs)} m/s)  |  Rectangular ${spigots.supplyRectWidthMm} × ${spigots.supplyRectHeightMm} mm (${fmt2(spigots.supplyRectVelocityMs)} m/s)",
@@ -520,13 +667,14 @@ object PdfReportGenerator {
         }
         y += 8f
 
-        // Section 2D: UL 1046 Grease Filter, Duct Sizer & Seismic Hanging Load
+        // Section 2D: UL 1046 Grease Filter, Duct Sizer, Pressure Drop Calculator & Seismic Hanging Load
         val gf = bundle.greaseFilterResult
         val ds = bundle.ductSizerResult
         val sh = bundle.seismicHangingResult
-        if (gf != null || ds != null || sh != null) {
-            ensureSpace(95f)
-            canvas.drawText("2D. UL 1046 GREASE FILTER, DUCT SIZING & SEISMIC HANGING LOAD", MARGIN_X, y, sectionPaint)
+        val pd = bundle.pressureDropResult
+        if (gf != null || ds != null || sh != null || pd != null) {
+            ensureSpace(105f)
+            canvas.drawText("2D. UL 1046 FILTER, DUCT SIZER, PRESSURE DROP CALCULATOR & SEISMIC LOAD", MARGIN_X, y, sectionPaint)
             y += 14f
             if (gf != null) {
                 drawWrappedLines(
@@ -536,9 +684,25 @@ object PdfReportGenerator {
             }
             if (ds != null) {
                 drawWrappedLines(
-                    "• Sized Main Duct: Circular Ø${ds.recommendedCircularDiameterMm} mm (${fmt2(ds.circularVelocityMs)} m/s) or Rect ${ds.recommendedRectWidthMm}×${ds.recommendedRectHeightMm} mm (${fmt2(ds.rectVelocityMs)} m/s, De ${ds.equivalentDiameterMm} mm, AR ${fmt1(ds.aspectRatio)}:1) | Friction ${fmt2(ds.frictionLossPaPerM)} Pa/m (${ds.estimatedTotalRunLossPa} Pa total) | ${ds.recommendedSheetGauge}",
+                    "• Duct Size Calculator (Selected ${fmt1(ds.targetVelocityMs)} m/s vs Code Opt ${fmt1(ds.optimumCodeVelocityMs)} m/s): Flow ${fmt0(ds.designFlowM3h)} m³/h (${fmt0(ds.designFlowLs)} L/s | ${fmt0(ds.designFlowCfm)} CFM)",
+                    valuePaint
+                )
+                drawWrappedLines(
+                    "  - Sized Ducts: Circular Ø${ds.recommendedCircularDiameterMm} mm (${fmt2(ds.circularVelocityMs)} m/s) | Rect ${ds.recommendedRectWidthMm}×${ds.recommendedRectHeightMm} mm (${fmt2(ds.rectVelocityMs)} m/s, De ${ds.equivalentDiameterMm} mm, AR ${fmt1(ds.aspectRatio)}:1) | Friction ${fmt2(ds.frictionLossPaPerM)} Pa/m (${ds.estimatedTotalRunLossPa} Pa) | ${ds.recommendedSheetGauge}",
                     bodyPaint
                 )
+                if (ds.velocityComplianceNote.isNotBlank()) {
+                    drawWrappedLines("  - Velocity Check: ${ds.velocityComplianceNote}", bodyPaint)
+                }
+            }
+            if (pd != null) {
+                drawWrappedLines(
+                    "• System Pressure Drop Calculator (Darcy-Weisbach): ${pd.ductSpecLabel} | Vel ${fmt2(pd.ductVelocityMs)} m/s | Straight+Fittings Ext Duct = ${pd.totalExternalDuctAndFittingsPa} Pa | Hood ΔP = ${pd.hoodAndFilterDropPa} Pa → Fan ESP = ${pd.calculatedFanEspPa} Pa (${fmt2(pd.calculatedFanEspInWg)} in.wg) | PCU ΔP = ${pd.pcuInternalDropPa} Pa → Fan TSP = ${pd.calculatedFanTspPa} Pa (${fmt2(pd.calculatedFanTspInWg)} in.wg) | Shaft ${fmt2(pd.estimatedFanShaftPowerKw)} kW",
+                    valuePaint
+                )
+                pd.breakdownLines.forEach { line ->
+                    drawWrappedLines("  - ${line.componentName} [${line.detailSpec}]: ${line.pressureDropPa} Pa (${line.sharePct}%)", monoPaint)
+                }
             }
             if (sh != null) {
                 drawWrappedLines(
@@ -655,6 +819,29 @@ object PdfReportGenerator {
         }
 
         if (isSummaryMode) {
+            ensureSpace(75f)
+            val dsSum = bundle.ductSizerResult
+            val pdSum = bundle.pressureDropResult
+            canvas.drawText("SUMMARY: SUPPLY BALANCE, DUCT SIZING & PRESSURE DROP", MARGIN_X, y, sectionPaint)
+            y += 13f
+            drawWrappedLines("• ${supply.airflowBalanceHeadline}: ${supply.airflowBalanceGuidance}", valuePaint)
+            if (supply.supplyThroughHood) {
+                drawWrappedLines("• Supply Through Hood: ${fmt0(supply.hoodIntegratedSupplyM3h)} m³/h (${fmt0(supply.hoodIntegratedSupplyLs)} L/s | ${fmt0(supply.hoodIntegratedSupplyCfm)} CFM @ ${fmt2(supply.hoodIntegratedSlotVelocityMs)} m/s)", bodyPaint)
+            }
+            if (dsSum != null) {
+                drawWrappedLines("• Duct Size (${fmt1(dsSum.targetVelocityMs)} m/s vs Opt ${fmt1(dsSum.optimumCodeVelocityMs)} m/s): Ø${dsSum.recommendedCircularDiameterMm} mm / ${dsSum.recommendedRectWidthMm}×${dsSum.recommendedRectHeightMm} mm (${fmt2(dsSum.frictionLossPaPerM)} Pa/m)", bodyPaint)
+            }
+            if (pdSum != null) {
+                drawWrappedLines("• Pressure Drop: Ext Duct ${pdSum.totalExternalDuctAndFittingsPa} Pa | Fan ESP ${pdSum.calculatedFanEspPa} Pa (${fmt2(pdSum.calculatedFanEspInWg)} in.wg) | Fan TSP ${pdSum.calculatedFanTspPa} Pa (${fmt2(pdSum.calculatedFanTspInWg)} in.wg)", valuePaint)
+            }
+            bundle.thermalPlumeCfd?.let { cfdSum ->
+                drawWrappedLines(
+                    "• Thermal Plume CFD: Plume Vel ${fmt2(cfdSum.minPlumeVelocityMs)}–${fmt2(cfdSum.maxPlumeVelocityMs)} m/s | Temp ${fmt0(cfdSum.minPlumeTempC)}–${fmt0(cfdSum.maxPlumeTempC)} °C | Capture ${cfdSum.captureEfficiencyPct}% (${cfdSum.spillageRiskLabel})",
+                    valuePaint
+                )
+            }
+            y += 6f
+
             bundle.ventlessGuidance?.let { vg ->
                 ensureSpace(65f)
                 canvas.drawText("VENTLESS (RECIRCULATING) HOOD SAFETY & INBUILT UL 300 MANDATE", MARGIN_X, y, sectionPaint)
@@ -714,8 +901,8 @@ object PdfReportGenerator {
         canvas.drawText("m³/s/m²", eColX[7], eqTop + 11.5f, headerTextPaint4)
         canvas.drawText("Coeff", eColX[8], eqTop + 11.5f, headerTextPaint4)
 
-        val eqSmallPaint = Paint(bodyPaint).apply { textSize = 7.4f }
-        val eqSmallBoldPaint = Paint(valuePaint).apply { textSize = 7.4f }
+        val eqSmallPaint = Paint(bodyPaint).apply { textSize = 7.8f }
+        val eqSmallBoldPaint = Paint(valuePaint).apply { textSize = 7.8f }
         if (eqItems.isNotEmpty()) {
             eqItems.forEachIndexed { idx, app ->
                 val ry = eqTop + eqRowH + 11.5f + idx * eqRowH
@@ -778,6 +965,75 @@ object PdfReportGenerator {
             }
             scg.zeroSpillageSuggestions.forEach { tip ->
                 drawWrappedLines("  • Zero-Spillage: $tip", bodyPaint)
+            }
+        }
+        bundle.thermalPlumeCfd?.let { cfd ->
+            y += 6f
+            ensureSpace(155f)
+            canvas.drawText("4C. EQUIPMENT-UNDER-HOOD THERMAL PLUME MINI-CFD ANALYSIS (MAX / MIN ACROSS HOOD)", MARGIN_X, y, sectionPaint)
+            y += 14f
+            drawWrappedLines(
+                "• Velocity Profile: Max Plume ${fmt2(cfd.maxPlumeVelocityMs)} m/s  |  Min Plume ${fmt2(cfd.minPlumeVelocityMs)} m/s  |  Hood Face Vel ${fmt2(cfd.hoodFaceVelocityMs)} m/s  |  Capture Efficiency: ${cfd.captureEfficiencyPct}%",
+                valuePaint
+            )
+            drawWrappedLines(
+                "• Temperature, Flux & Open-Sides: Peak ${fmt0(cfd.maxPlumeTempC)} °C  |  Min ${fmt0(cfd.minPlumeTempC)} °C  |  Q_c ${fmt1(cfd.totalConvectiveLoadKw)} kW  |  ${cfd.openSidesCount}S Open (${fmt2(cfd.openSidesFactor)}×)  |  ${cfd.spillageRiskLabel}",
+                if (cfd.isSpillageSafe) valuePaint else statusPaint
+            )
+            y += 4f
+            // Compact Thermal Plume Zone Strip Graphic
+            val stripH = 54f
+            ensureSpace(stripH + 16f)
+            val stripTop = y
+            val cfdBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#0B162C") }
+            canvas.drawRoundRect(RectF(MARGIN_X, stripTop, PAGE_WIDTH - MARGIN_X, stripTop + stripH), 4f, 4f, cfdBgPaint)
+            canvas.drawRoundRect(RectF(MARGIN_X, stripTop, PAGE_WIDTH - MARGIN_X, stripTop + stripH), 4f, 4f, borderPaint)
+            val innerL = MARGIN_X + 8f
+            val innerW = CONTENT_WIDTH - 16f
+            val minVel = cfd.minPlumeVelocityMs
+            val maxVel = cfd.maxPlumeVelocityMs.coerceAtLeast(minVel + 0.05)
+            val zoneLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE
+                textSize = 7.6f
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            }
+            val zoneSubPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#E2E8F0")
+                textSize = 7.2f
+                typeface = Typeface.create(Typeface.MONOSPACE, Typeface.NORMAL)
+            }
+            cfd.zones.forEach { z ->
+                val zL = innerL + (z.startXFraction.coerceIn(0f, 1f) * innerW)
+                val zW = (z.widthFraction.coerceIn(0.06f, 1f) * innerW).coerceAtLeast(18f)
+                val norm = ((z.centerlineVelocityMs - minVel) / (maxVel - minVel)).toFloat().coerceIn(0f, 1f)
+                val zoneColor = when {
+                    norm >= 0.72f -> Color.parseColor("#DC2626")
+                    norm >= 0.40f -> Color.parseColor("#D97706")
+                    else -> Color.parseColor("#0284C7")
+                }
+                val zPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = zoneColor }
+                val zRect = RectF(zL + 1.5f, stripTop + 6f, (zL + zW - 1.5f).coerceAtMost(innerL + innerW), stripTop + stripH - 6f)
+                canvas.drawRoundRect(zRect, 3f, 3f, zPaint)
+                val shortAppliance = z.applianceName.take((zW / 4.2f).toInt().coerceAtLeast(4))
+                canvas.drawText(shortAppliance, zRect.left + 4f, zRect.top + 13f, zoneLabelPaint)
+                canvas.drawText("${fmt2(z.centerlineVelocityMs)}m/s", zRect.left + 4f, zRect.top + 24f, zoneSubPaint)
+                canvas.drawText("${fmt0(z.peakPlumeTempC)}°C", zRect.left + 4f, zRect.top + 34f, zoneSubPaint)
+            }
+            y = stripTop + stripH + 8f
+
+            if (!isSummaryMode && cfd.zones.isNotEmpty()) {
+                val cfdSmall = Paint(bodyPaint).apply { textSize = 7.4f }
+                val cfdBold = Paint(valuePaint).apply { textSize = 7.4f }
+                cfd.zones.forEachIndexed { idx, z ->
+                    drawWrappedLines(
+                        "  ${idx + 1}. ${z.applianceName} (${z.fuelLabel}, ${z.duty.shortLabel}): Power ${fmt1(z.powerKw)} kW (Q_c ${fmt1(z.convectiveKw)} kW) | Plume Vel ${fmt2(z.centerlineVelocityMs)} m/s | Peak Temp ${fmt0(z.peakPlumeTempC)} °C | Heat Flux ${fmt1(z.heatFluxKwM2)} kW/m²",
+                        if (z.centerlineVelocityMs >= cfd.maxPlumeVelocityMs - 0.01) cfdBold else cfdSmall,
+                        MARGIN_X + 4f
+                    )
+                }
+                cfd.cfdSummaryNotes.forEach { note ->
+                    drawWrappedLines("  - $note", bodyPaint, MARGIN_X + 6f)
+                }
             }
         }
         y += 8f
@@ -999,6 +1255,29 @@ object PdfReportGenerator {
         y += 13f
         drawWrappedLines(CREATOR_SAFETY_DISCLAIMER, valuePaint, MARGIN_X + 4f)
         y += 4f
+        if (bundle.userInterventionNotes.isNotEmpty()) {
+            val hlNotePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#92400E")
+                textSize = 8.4f
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            }
+            drawWrappedLines(
+                "HIGHLIGHTED USER INTERVENTION AUDIT (${bundle.userInterventionNotes.size} MANUAL OVERRIDE(S) RECORDED):",
+                hlNotePaint,
+                MARGIN_X + 4f
+            )
+            bundle.userInterventionNotes.forEachIndexed { idx, n ->
+                drawWrappedLines(
+                    "  ⚠ ${idx + 1}. [${n.section}] ${n.parameterLabel}: ${n.previousValue} → ${n.newValue} — ${n.engineeringImpact}",
+                    hlNotePaint,
+                    MARGIN_X + 8f
+                )
+            }
+            y += 4f
+        } else {
+            drawWrappedLines("• User Interventions: None — all airflow, duct, spigot, and containment values strictly reflect code defaults.", bodyPaint, MARGIN_X + 6f)
+            y += 2f
+        }
         GENERAL_REPORT_NOTES.forEach { note ->
             drawWrappedLines("• $note", bodyPaint, MARGIN_X + 6f)
             y += 2f
@@ -1057,12 +1336,12 @@ object PdfReportGenerator {
         val equipFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#3B3422") }
         val titleText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#E9C46A")
-            textSize = 7.2f
+            textSize = 7.8f
             typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
         }
         val monoSmall = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#E2E8F0")
-            textSize = 6.8f
+            textSize = 7.4f
             typeface = Typeface.create(Typeface.MONOSPACE, Typeface.NORMAL)
         }
         val monoGold = Paint(monoSmall).apply {
@@ -1082,7 +1361,7 @@ object PdfReportGenerator {
         val eRight = splitX - 8f
         val eW = eRight - eLeft
         val eCenter = eLeft + eW * 0.48f
-        canvas.drawText("SECTION ELEVATION & RCP INTERFACE", eLeft, top + 12f, titleText)
+        canvas.drawText("SECTION ELEVATION & RCP (${geom.openSidesCount}S OPEN • ${fmt2(geom.openSidesFactor)}×)", eLeft, top + 12f, titleText)
 
         val floorY = top + height - 20f
         val slabY = top + 20f
@@ -1095,7 +1374,7 @@ object PdfReportGenerator {
         val topY = elevY(geom.hoodTopElevationAfflM).coerceAtMost(botY - 12f)
         val rcpY = elevY(geom.rcpCeilingHeightAfflM)
 
-        val isWall = effective.hoodType == HoodType.WALL_CANOPY ||
+        val isWallByType = effective.hoodType == HoodType.WALL_CANOPY ||
             effective.hoodType == HoodType.BACKSHELF ||
             effective.hoodType == HoodType.EYEBROW ||
             effective.hoodType == HoodType.CONDENSATE_HOOD ||
@@ -1103,6 +1382,21 @@ object PdfReportGenerator {
             effective.hoodType == HoodType.WATER_MIST_WASH_HOOD ||
             effective.hoodType == HoodType.ADVANCED_FILTRATION_HOOD ||
             effective.hoodType == HoodType.VENTLESS_RECIRCULATING
+        val openSidesMethod = effective.openSidesMethod
+        val hasRearWall = when (openSidesMethod) {
+            com.example.domain.HoodOpenSidesMethod.SINGLE_SIDE_OPEN,
+            com.example.domain.HoodOpenSidesMethod.TWO_SIDES_ADJACENT_CORNER,
+            com.example.domain.HoodOpenSidesMethod.THREE_SIDES_OPEN -> true
+            com.example.domain.HoodOpenSidesMethod.BOTH_SIDES_OPEN,
+            com.example.domain.HoodOpenSidesMethod.ALL_FOUR_SIDES_OPEN -> false
+            com.example.domain.HoodOpenSidesMethod.AUTO_FROM_HOOD_TYPE -> isWallByType
+        }
+        val hasLeftEndWall = openSidesMethod == com.example.domain.HoodOpenSidesMethod.SINGLE_SIDE_OPEN ||
+            openSidesMethod == com.example.domain.HoodOpenSidesMethod.TWO_SIDES_ADJACENT_CORNER ||
+            openSidesMethod == com.example.domain.HoodOpenSidesMethod.BOTH_SIDES_OPEN
+        val hasRightEndWall = openSidesMethod == com.example.domain.HoodOpenSidesMethod.SINGLE_SIDE_OPEN ||
+            openSidesMethod == com.example.domain.HoodOpenSidesMethod.BOTH_SIDES_OPEN
+        val isWall = hasRearWall
         val isVentCeiling = effective.hoodType == HoodType.VENTILATED_CEILING
         val isVentless = effective.hoodType == HoodType.VENTLESS_RECIRCULATING
         val isEyebrow = effective.hoodType == HoodType.EYEBROW
@@ -1224,6 +1518,10 @@ object PdfReportGenerator {
         }
         val hpL = pLeft + (pW - rw) / 2f
         val hpT = planBoxTop + (planBoxH - rh) / 2f
+        val wallBarPaint = Paint(goldPaint).apply { strokeWidth = 2.6f }
+        if (hasRearWall) canvas.drawLine(hpL - 3f, hpT - 2f, hpL + rw + 3f, hpT - 2f, wallBarPaint)
+        if (hasLeftEndWall) canvas.drawLine(hpL - 2f, hpT - 2f, hpL - 2f, hpT + rh + 2f, wallBarPaint)
+        if (hasRightEndWall) canvas.drawLine(hpL + rw + 2f, hpT - 2f, hpL + rw + 2f, hpT + rh + 2f, wallBarPaint)
         canvas.drawRect(hpL - 2f, hpT - 2f, hpL + rw + 2f, hpT + rh + 2f, rcpPaint)
         canvas.drawRect(hpL, hpT, hpL + rw, hpT + rh, hoodFillPaint)
         canvas.drawRect(hpL, hpT, hpL + rw, hpT + rh, crispStroke)

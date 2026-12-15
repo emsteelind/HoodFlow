@@ -9,9 +9,73 @@ const val CREATOR_SAFETY_DISCLAIMER =
     "Creator Safety & Liability Notice ($CREATOR_BETA_LABEL): The creator of this Beta application (HoodFlow) makes no representations or warranties of any kind, express or implied, regarding the completeness, accuracy, reliability, or suitability of any calculation, hood sizing, supply air recommendation, DCV estimate, or contractor scope of works. All commercial kitchen ventilation designs, fire suppression interlocks, duct velocities, and structural supports must be independently verified, stamped by a qualified licensed Mechanical/MEP Engineer, and approved by the local Authority Having Jurisdiction (AHJ) / Civil Defence / Fire Marshal prior to procurement, fabrication, or installation."
 
 val GENERAL_REPORT_NOTES: List<String> = listOf(
-    "Please use the print functionality of the web browser to print this page.",
+    "Use the Project Hub Print PDF, Export PDF, or Export Excel (.xlsx) controls to generate print-ready engineering documentation.",
     "This calculator is intended solely for general information and educational purposes, and is provided to help decrease the learning curve for those inexperienced in the Commercial Kitchen Ventilation field and to give more experienced users additional reference tools.",
     "The calculator provided is not intended in any way as engineering advice or service, or as a solicitation for any engineering product or service. Any results from use of this calculator may not be applicable or accurate with regard to the individual circumstances, cannot be relied upon for anything, including, without limitation, engineering designs or decisions, and should not be the basis for any action or inaction on your part."
+)
+
+enum class AppExperienceMode(
+    val label: String,
+    val shortLabel: String,
+    val subtitle: String
+) {
+    USER(
+        label = "USER / KEC Mode (Quick Sizing)",
+        shortLabel = "USER / KEC",
+        subtitle = "Kitchen Equipment Contractor (KEC) & User quick airflow sizing, hood selection, thermal plume check, PCU & Save/Load/Discard."
+    ),
+    CONSULTANT(
+        label = "CONSULTANT Mode (Full Engineering Suite)",
+        shortLabel = "CONSULTANT",
+        subtitle = "Full MEP engineering suite with Project Hub, 5 Codes & 37 Countries, Duct/Pressure Drop, Thermal CFD, PCU/BMS & Reports."
+    )
+}
+
+enum class WorkspaceViewMode(val label: String, val shortLabel: String) {
+    SCROLL_DOWN("Scroll Down (with Quick Jump)", "Scroll Down"),
+    PAGED_SLIDING("Next / Back Sliding Pages", "Paged Sliding")
+}
+
+data class UserInterventionNote(
+    val id: String = UUID.randomUUID().toString(),
+    val section: String,
+    val parameterLabel: String,
+    val previousValue: String,
+    val newValue: String,
+    val engineeringImpact: String,
+    val isCodeClamped: Boolean = false,
+    val timestampMillis: Long = System.currentTimeMillis()
+)
+
+data class AppliancePlumeZone(
+    val applianceId: String,
+    val applianceName: String,
+    val fuelLabel: String,
+    val duty: CookingDuty,
+    val startXFraction: Float,
+    val widthFraction: Float,
+    val powerKw: Double,
+    val convectiveKw: Double,
+    val peakPlumeTempC: Double,
+    val centerlineVelocityMs: Double,
+    val heatFluxKwM2: Double
+)
+
+data class ThermalPlumeCfdResult(
+    val zones: List<AppliancePlumeZone> = emptyList(),
+    val maxPlumeVelocityMs: Double = 0.0,
+    val minPlumeVelocityMs: Double = 0.0,
+    val maxPlumeTempC: Double = 24.0,
+    val minPlumeTempC: Double = 24.0,
+    val totalConvectiveLoadKw: Double = 0.0,
+    val hoodFaceVelocityMs: Double = 0.0,
+    val captureEfficiencyPct: Int = 98,
+    val spillageRiskLabel: String = "Contained",
+    val isSpillageSafe: Boolean = true,
+    val openSidesExposureLabel: String = "3 open sides (Wall-Backed)",
+    val openSidesFactor: Double = 1.00,
+    val openSidesCount: Int = 3,
+    val cfdSummaryNotes: List<String> = emptyList()
 )
 
 enum class CalculationStandard(
@@ -1381,6 +1445,50 @@ enum class HoodType(
     OUTDOOR_PATIO("Outdoor / Covered Patio Hood", "Outdoor Patio", "Covered outdoor 316L canopy exposed to weather & wind (+wind margin)", 1.35, 1.32, 1.32)
 }
 
+enum class HoodOpenSidesMethod(
+    val label: String,
+    val shortLabel: String,
+    val summary: String,
+    val airflowFactor: Double
+) {
+    AUTO_FROM_HOOD_TYPE(
+        label = "Auto (From Hood Mounting Type)",
+        shortLabel = "Auto (Hood Type)",
+        summary = "Uses standard open perimeter and exposure factor defined by the selected hood mounting type.",
+        airflowFactor = 1.00
+    ),
+    SINGLE_SIDE_OPEN(
+        label = "Single-Side Open (Front Only — 3 Walls)",
+        shortLabel = "1-Side Open",
+        summary = "Enclosed at rear + both ends; only the front cooking face is open (P_open = L, 0.90× containment benefit).",
+        airflowFactor = 0.90
+    ),
+    TWO_SIDES_ADJACENT_CORNER(
+        label = "Two-Sides Open (Corner Wall Canopy)",
+        shortLabel = "2-Side Corner",
+        summary = "Rear and one side against walls; front + one end open to kitchen drafts (P_open = L + W, 0.96× factor).",
+        airflowFactor = 0.96
+    ),
+    BOTH_SIDES_OPEN(
+        label = "Both-Sides Open (Front & Rear Pass-Through)",
+        shortLabel = "2-Side Open (F/R)",
+        summary = "Open on both front and rear sides with ends closed/wall-bounded (P_open = 2L, 1.15× cross-draft factor).",
+        airflowFactor = 1.15
+    ),
+    THREE_SIDES_OPEN(
+        label = "Three-Sides Open (Standard Wall-Backed)",
+        shortLabel = "3-Sides Open",
+        summary = "Rear backed against wall; front, left & right ends open (P_open = L + 2W, 1.00× baseline).",
+        airflowFactor = 1.00
+    ),
+    ALL_FOUR_SIDES_OPEN(
+        label = "All 4 Sides Open (Island / Free-Standing)",
+        shortLabel = "4-Sides Open",
+        summary = "Completely freestanding on all 4 sides (P_open = 2L + 2W, 1.25× open-plume factor).",
+        airflowFactor = 1.25
+    )
+}
+
 enum class CookingDuty(
     val label: String,
     val shortLabel: String,
@@ -1774,7 +1882,11 @@ data class SpigotSizingResult(
     val optimumSupplySpigotVelocityMs: Double,
     val maxMainSupplyDuctVelocityMs: Double,
     val supplyHoodDimensionFitOk: Boolean,
-    val supplyCrossCheckNote: String
+    val supplyCrossCheckNote: String,
+    val codeMinSpigotVelocityMs: Double = 5.5,
+    val codeMaxSpigotVelocityMs: Double = 9.0,
+    val optimumSpigotCodeBasis: String = "DW/172 (6.0–8.0 m/s) • ASHRAE 154 (7.6 m/s) • NFPA 96 ≥ 2.54 m/s",
+    val spigotVelocityComplianceNote: String = ""
 )
 
 data class KitchenAppliance(
@@ -1913,7 +2025,21 @@ data class SupplyAirResult(
     val recommendedConditionedChefZoneM3h: Double = 0.0,
     val recommendedConditionedChefZoneCfm: Double = 0.0,
     val exceedsSafeUntreatedInductionLimit: Boolean = false,
-    val chefComfortAndSafetyGuidance: List<String> = emptyList()
+    val chefComfortAndSafetyGuidance: List<String> = emptyList(),
+    val transferAirLs: Double = transferAirM3h / 3.6,
+    val mechanicalSupplyPct: Int = 85,
+    val negativePressurePct: Int = 15,
+    val isBohNegativePressure15Compliant: Boolean = true,
+    val recommendedWorkAreaSupplyPct: Int = 85,
+    val recommendedWorkAreaSupplyM3h: Double = mechanicalSupplyM3h,
+    val recommendedWorkAreaSupplyCfm: Double = mechanicalSupplyCfm,
+    val recommendedWorkAreaSupplyLs: Double = mechanicalSupplyLs,
+    val recommendedDiningTransferAirPct: Int = 15,
+    val recommendedDiningTransferAirM3h: Double = transferAirM3h,
+    val recommendedDiningTransferAirCfm: Double = transferAirCfm,
+    val recommendedDiningTransferAirLs: Double = transferAirM3h / 3.6,
+    val airflowBalanceHeadline: String = "",
+    val airflowBalanceGuidance: String = ""
 )
 
 data class DcvCalculationResult(
@@ -1972,6 +2098,7 @@ data class HoodCalculationInput(
     val selectedCountry: CountryJurisdiction = CountryJurisdiction.UNITED_STATES,
     val selectedStandard: CalculationStandard = CalculationStandard.DW172,
     val hoodType: HoodType = HoodType.WALL_CANOPY,
+    val openSidesMethod: HoodOpenSidesMethod = HoodOpenSidesMethod.AUTO_FROM_HOOD_TYPE,
     val duty: CookingDuty = CookingDuty.MEDIUM,
     val fuelType: FuelType = FuelType.GAS,
     val kitchenLayout: KitchenLayoutType = KitchenLayoutType.BACK_OF_HOUSE,
@@ -2086,6 +2213,8 @@ data class StandardCalculationResult(
     val maxEquipmentCoefficient: Double = 1.0,
     val governingCoefficientEquipment: String = "Standard",
     val baseFlowBeforeCoefficientM3h: Double = flowM3PerHour,
+    val optimumDuctVelocityMs: Double = 7.6,
+    val optimumDuctCodeBasis: String = "DW/172 (6.0–8.0 m/s) • ASHRAE 154 (7.6 m/s) • NFPA 96 ≥ 2.54 m/s",
     val governingBasis: String,
     val formulaBreakdown: List<String>,
     val complianceNotes: List<String>
@@ -2124,6 +2253,10 @@ data class HoodInstallationGeometry(
     val infillSkirtHeightMm: Int = 100,
     val recessedIntoPlenumMm: Int = 0,
     val rcpIntersectionType: RcpIntersectionType = RcpIntersectionType.EXPOSED_SKIRT_INFILL_TO_RCP,
+    val openSidesMethod: HoodOpenSidesMethod = HoodOpenSidesMethod.AUTO_FROM_HOOD_TYPE,
+    val openSidesCount: Int = 3,
+    val openSidesFactor: Double = 1.00,
+    val openSidesSummary: String = "3 open sides (front + left + right)",
     val methodOfInstallationTitle: String = "Wall SS Z-Cleat + M10 Structural Slab Drop Rods",
     val rcpIntersectionDetail: String = "",
     val installationSteps: List<String> = emptyList()
@@ -2165,6 +2298,9 @@ data class FullCalculationBundle(
     val ductSizerResult: DuctSizerCalculationResult? = null,
     val spigotCalcResult: SpigotCalculatorResult? = null,
     val seismicHangingResult: SeismicHangingLoadResult? = null,
+    val pressureDropResult: PressureDropResult? = null,
     val multiKitchenResult: MultiKitchenBundleResult? = null,
-    val ventlessGuidance: VentlessRecirculationGuidance? = null
+    val ventlessGuidance: VentlessRecirculationGuidance? = null,
+    val thermalPlumeCfd: ThermalPlumeCfdResult? = null,
+    val userInterventionNotes: List<UserInterventionNote> = emptyList()
 )

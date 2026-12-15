@@ -26,18 +26,19 @@ import androidx.compose.material.icons.outlined.Assignment
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CompareArrows
-import androidx.compose.material.icons.outlined.Devices
+import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.DirectionsBoat
-import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.FlightTakeoff
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Gavel
 import androidx.compose.material.icons.outlined.Kitchen
+import androidx.compose.material.icons.outlined.NoteAdd
 import androidx.compose.material.icons.outlined.PictureAsPdf
-import androidx.compose.material.icons.outlined.Preview
 import androidx.compose.material.icons.outlined.Print
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Restaurant
+import androidx.compose.material.icons.outlined.Save
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Straighten
 import androidx.compose.material.icons.outlined.TableChart
@@ -91,9 +92,12 @@ import com.example.domain.ReportSectionSelection
 import com.example.ui.HoodCalculatorUiState
 import com.example.ui.HoodCalculatorViewModel
 import com.example.ui.components.EngineeringSectionCard
+import com.example.ui.components.EquipmentThermalPlumeCfdCard
 import com.example.ui.components.EquipmentTransparencyTable
 import com.example.ui.components.HoodDiagramCanvas
 import com.example.ui.components.HoodInstallationDetailsCard
+import com.example.ui.components.SavedProjectsDialog
+import com.example.ui.components.UserInterventionsBannerCard
 import com.example.ui.components.VentlessRecirculationGuidanceCard
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalEngineeringColors
@@ -113,9 +117,6 @@ fun ProjectHubScreen(
     onExportExcelClick: () -> Unit,
     onShareExcelClick: () -> Unit,
     onExportExcelWithLevel: (ReportDetailLevel) -> Unit,
-    onOpenWebAppClick: () -> Unit = {},
-    onExportHtmlClick: () -> Unit = {},
-    onShareHtmlClick: () -> Unit = {},
     onReopenSetupWizard: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -140,6 +141,7 @@ fun ProjectHubScreen(
     }
 
     val totalHoodsCount = multiKitchen.kitchens.sumOf { it.hoods.size }
+    var showSavedProjectsDialog by remember { mutableStateOf(false) }
     val facilityIcon = when (input.facilitySector) {
         FacilitySector.FLIGHT_CATERING -> Icons.Outlined.FlightTakeoff
         FacilitySector.MARINE_GALLEY -> Icons.Outlined.DirectionsBoat
@@ -224,6 +226,57 @@ fun ProjectHubScreen(
                         }
                     }
                 }
+            }
+
+            // 1B. Phone Database File Manager (Save / Load / New / Discard)
+            item {
+                EngineeringSectionCard(
+                    title = "Project File & Phone Database (${uiState.savedProjects.size} Saved)",
+                    icon = Icons.Outlined.FolderOpen
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = { viewModel.saveCurrentProject() },
+                            modifier = Modifier.weight(1f).height(48.dp).testTag("project_hub_save_button")
+                        ) {
+                            Icon(Icons.Outlined.Save, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Save")
+                        }
+                        OutlinedButton(
+                            onClick = { showSavedProjectsDialog = true },
+                            modifier = Modifier.weight(1f).height(48.dp).testTag("project_hub_load_button")
+                        ) {
+                            Icon(Icons.Outlined.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Load")
+                        }
+                        OutlinedButton(
+                            onClick = { viewModel.newBlankProject() },
+                            modifier = Modifier.weight(1f).height(48.dp).testTag("project_hub_new_button")
+                        ) {
+                            Icon(Icons.Outlined.NoteAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("New")
+                        }
+                        OutlinedButton(
+                            onClick = { viewModel.discardAndResetToDefaults() },
+                            modifier = Modifier.weight(1f).height(48.dp).testTag("project_hub_discard_button")
+                        ) {
+                            Icon(Icons.Outlined.DeleteSweep, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Discard")
+                        }
+                    }
+                }
+            }
+
+            // 1C. Highlighted User Interventions & General Notes Banner
+            item {
+                UserInterventionsBannerCard(interventions = uiState.userInterventions)
             }
 
             // 2. Client View & Report Customizer + Print / Export Controls
@@ -423,57 +476,6 @@ fun ProjectHubScreen(
                             Icon(Icons.Outlined.Print, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("Print Summary")
-                        }
-                    }
-
-                    Spacer(Modifier.height(10.dp))
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    Spacer(Modifier.height(10.dp))
-                    Text(
-                        text = "Self-Contained Web App (Auto Computer & Mobile View)",
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Button(
-                            onClick = onOpenWebAppClick,
-                            modifier = Modifier
-                                .weight(1.25f)
-                                .height(48.dp)
-                                .testTag("open_webapp_button"),
-                            shape = MaterialTheme.shapes.medium
-                        ) {
-                            Icon(Icons.Outlined.Devices, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Open Web App")
-                        }
-                        OutlinedButton(
-                            onClick = onExportHtmlClick,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .testTag("export_html_button"),
-                            shape = MaterialTheme.shapes.medium
-                        ) {
-                            Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(17.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Save .html")
-                        }
-                        OutlinedButton(
-                            onClick = onShareHtmlClick,
-                            modifier = Modifier
-                                .weight(0.95f)
-                                .height(48.dp)
-                                .testTag("share_html_button"),
-                            shape = MaterialTheme.shapes.medium
-                        ) {
-                            Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(17.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Share")
                         }
                     }
                 }
@@ -770,8 +772,9 @@ fun ProjectHubScreen(
                                 )
                                 HubKeyValue("Primary Standard", "${primary.standard.fullTitle} (${primary.standard.editionLabel})")
                                 HubKeyValue("Country Design Flow", "${fmt0(bundle.activeCountryResult.flowM3PerHour)} m³/h (${fmt0(bundle.activeCountryResult.flowCfm)} CFM)")
-                                HubKeyValue("Extract Flow", "${fmt0(primary.flowM3PerHour)} m³/h (${fmt0(primary.flowCfm)} CFM / ${fmt0(primary.flowLitersPerSec)} L/s)")
-                                HubKeyValue("Face / Capture / Duct Vel", "${fmt2(primary.faceVelocityMs)} / ${fmt2(primary.captureVelocityMs)} / ${fmt2(primary.ductVelocityMs)} m/s")
+                                HubKeyValue("Required Hood Exhaust", "${fmt0(primary.flowM3PerHour)} m³/h | ${fmt0(primary.flowLitersPerSec)} L/s | ${fmt0(primary.flowCfm)} CFM | ${fmt2(primary.ductVelocityMs)} m/s")
+                                HubKeyValue("Optimum Duct & Spigot Vel.", "Main Duct Opt ${fmt1(primary.optimumDuctVelocityMs)} m/s • Hood Spigot Opt ${fmt1(spigots.optimumExhaustSpigotVelocityMs)} m/s (${fmt1(spigots.codeMinSpigotVelocityMs)}–${fmt1(spigots.codeMaxSpigotVelocityMs)})")
+                                HubKeyValue("Face / Capture Velocity", "${fmt2(primary.faceVelocityMs)} / ${fmt2(primary.captureVelocityMs)} m/s")
                                 HubKeyValue(
                                     "Treatment & Hood ΔP",
                                     when (effective.hoodType) {
@@ -781,7 +784,18 @@ fun ProjectHubScreen(
                                         else -> "${effective.treatmentOption.label} (${bundle.hoodPressureDropPa} Pa)"
                                     }
                                 )
-                                HubKeyValue("Supply Air (${fmt0(input.makeUpAirRatio * 100)}%)", "${fmt0(supply.mechanicalSupplyM3h)} m³/h (${fmt0(supply.mechanicalSupplyCfm)} CFM) via ${supply.deliveryMethod.shortLabel}")
+                                HubKeyValue("Supply Air (${supply.mechanicalSupplyPct}%)", "${fmt0(supply.mechanicalSupplyM3h)} m³/h | ${fmt0(supply.mechanicalSupplyLs)} L/s | ${fmt0(supply.mechanicalSupplyCfm)} CFM via ${supply.deliveryMethod.shortLabel}")
+                                if (supply.supplyThroughHood) {
+                                    HubKeyValue("Supply Through Hood", "${fmt0(supply.hoodIntegratedSupplyM3h)} m³/h (${fmt0(supply.hoodIntegratedSupplyLs)} L/s / ${fmt0(supply.hoodIntegratedSupplyCfm)} CFM @ ${fmt2(supply.hoodIntegratedSlotVelocityMs)} m/s) • Room Diff. ${fmt0(supply.roomDiffuserRemainingSupplyM3h)} m³/h")
+                                }
+                                HubKeyValue(
+                                    if (supply.kitchenLayout == com.example.domain.KitchenLayoutType.BACK_OF_HOUSE) "BOH Negative Pressure" else "Open Kitchen Work / Transfer",
+                                    if (supply.kitchenLayout == com.example.domain.KitchenLayoutType.BACK_OF_HOUSE) {
+                                        "Target 15% Negative Pressure (Active ${supply.negativePressurePct}% = ${fmt0(supply.transferAirM3h)} m³/h / ${fmt0(supply.transferAirLs)} L/s • ${supply.targetNegativePressurePa})"
+                                    } else {
+                                        "Work Area Opt ${supply.recommendedWorkAreaSupplyPct}% (${fmt0(supply.recommendedWorkAreaSupplyM3h)} m³/h) + Fine Dining Transfer ${supply.recommendedDiningTransferAirPct}% (${fmt0(supply.recommendedDiningTransferAirM3h)} m³/h)"
+                                    }
+                                )
                                 HubKeyValue("Safe Untreated Induction", "Max ${supply.maxSafeUntreatedInductionPct}% (${fmt0(supply.recommendedSafeInductionM3h)} m³/h) @ ${supply.recommendedInductionTempRange}")
                                 HubKeyValue("DCV Provision", if (dcv.enabled) "${dcv.technology.shortLabel} • Idle ${fmt0(dcv.idleFlowM3h)} m³/h (~${dcv.estimatedFanEnergySavingsPercent}% savings)" else "Constant Volume (DCV Disabled)")
                                 HubKeyValue("Exhaust Spigots", "${spigots.exhaustSpigotCount}× Ø${spigots.exhaustCircularDiameterMm} mm (${fmt2(spigots.exhaustCircularVelocityMs)} m/s) or ${spigots.exhaustRectWidthMm}×${spigots.exhaustRectHeightMm} mm")
@@ -794,7 +808,10 @@ fun ProjectHubScreen(
                                     HubKeyValue("UL 1046 Grease Filter", "${gf.filterType.shortLabel} • ${gf.activeModuleCount}× ${gf.moduleDimensionsLabel} • Oper ${gf.operatingPressureDropPa} Pa")
                                 }
                                 bundle.ductSizerResult?.let { ds ->
-                                    HubKeyValue("Sized Main Duct", "Ø${ds.recommendedCircularDiameterMm} mm or ${ds.recommendedRectWidthMm}×${ds.recommendedRectHeightMm} mm (${fmt2(ds.frictionLossPaPerM)} Pa/m)")
+                                    HubKeyValue("Duct Sizer (${fmt1(ds.targetVelocityMs)} m/s)", "Ø${ds.recommendedCircularDiameterMm} mm or ${ds.recommendedRectWidthMm}×${ds.recommendedRectHeightMm} mm (${fmt2(ds.frictionLossPaPerM)} Pa/m)")
+                                }
+                                bundle.pressureDropResult?.let { pd ->
+                                    HubKeyValue("Pressure Drop Calc", "Ext Duct ${pd.totalExternalDuctAndFittingsPa} Pa • ESP ${pd.calculatedFanEspPa} Pa (${fmt2(pd.calculatedFanEspInWg)} in.wg) • TSP ${pd.calculatedFanTspPa} Pa")
                                 }
                                 bundle.seismicHangingResult?.let { sh ->
                                     HubKeyValue("Seismic & Hanging Load", "${fmt0(sh.totalSuspendedWeightKg)} kg • ${sh.hangerGridLabel} • ${fmt1(sh.staticLoadPerPointKg)} kg/pt (SF ${fmt1(sh.rodSafetyFactor)}:1)")
@@ -842,6 +859,16 @@ fun ProjectHubScreen(
                             Spacer(Modifier.height(10.dp))
                             VentlessRecirculationGuidanceCard(guidance = ventless)
                         }
+                    }
+                }
+                bundle.thermalPlumeCfd?.let { cfd ->
+                    item {
+                        EquipmentThermalPlumeCfdCard(
+                            cfd = cfd,
+                            hoodLengthM = effective.hoodLengthM,
+                            hoodOverhangM = effective.overhangM,
+                            clearanceHeightM = effective.clearanceHeightM
+                        )
                     }
                 }
             }
@@ -1077,6 +1104,14 @@ fun ProjectHubScreen(
 
             item { Spacer(Modifier.height(16.dp)) }
         }
+    }
+
+    if (showSavedProjectsDialog) {
+        SavedProjectsDialog(
+            uiState = uiState,
+            viewModel = viewModel,
+            onDismiss = { showSavedProjectsDialog = false }
+        )
     }
 }
 

@@ -151,11 +151,11 @@ fun HoodDiagramCanvas(
 
         // Header Tag inside Left Pane
         val elevHeaderMeasure = textMeasurer.measure(
-            text = "SECTION ELEVATION & RCP INTERFACE",
+            text = "SECTION ELEVATION & RCP (${installationGeometry.openSidesCount}S OPEN • ${fmt2(installationGeometry.openSidesFactor)}×)",
             style = TextStyle(
                 fontFamily = JetBrainsMonoFontFamily,
                 fontWeight = FontWeight.Bold,
-                fontSize = 8.5.sp,
+                fontSize = 9.2.sp,
                 color = goldAccent
             )
         )
@@ -176,7 +176,9 @@ fun HoodDiagramCanvas(
             .coerceAtMost(canopyBottomY - 14.dp.toPx())
         val rcpY = elevToY(installationGeometry.rcpCeilingHeightAfflM)
 
-        val isWall = input.hoodType in listOf(
+        val openSidesMethod = input.openSidesMethod
+        val openSidesCount = installationGeometry.openSidesCount
+        val isWallByType = input.hoodType in listOf(
             HoodType.WALL_CANOPY,
             HoodType.BACKSHELF,
             HoodType.EYEBROW,
@@ -186,6 +188,20 @@ fun HoodDiagramCanvas(
             HoodType.ADVANCED_FILTRATION_HOOD,
             HoodType.VENTLESS_RECIRCULATING
         )
+        val hasRearWall = when (openSidesMethod) {
+            com.example.domain.HoodOpenSidesMethod.SINGLE_SIDE_OPEN,
+            com.example.domain.HoodOpenSidesMethod.TWO_SIDES_ADJACENT_CORNER,
+            com.example.domain.HoodOpenSidesMethod.THREE_SIDES_OPEN -> true
+            com.example.domain.HoodOpenSidesMethod.BOTH_SIDES_OPEN,
+            com.example.domain.HoodOpenSidesMethod.ALL_FOUR_SIDES_OPEN -> false
+            com.example.domain.HoodOpenSidesMethod.AUTO_FROM_HOOD_TYPE -> isWallByType
+        }
+        val hasLeftEndWall = openSidesMethod == com.example.domain.HoodOpenSidesMethod.SINGLE_SIDE_OPEN ||
+            openSidesMethod == com.example.domain.HoodOpenSidesMethod.TWO_SIDES_ADJACENT_CORNER ||
+            openSidesMethod == com.example.domain.HoodOpenSidesMethod.BOTH_SIDES_OPEN
+        val hasRightEndWall = openSidesMethod == com.example.domain.HoodOpenSidesMethod.SINGLE_SIDE_OPEN ||
+            openSidesMethod == com.example.domain.HoodOpenSidesMethod.BOTH_SIDES_OPEN
+        val isWall = hasRearWall
         val isVentCeiling = input.hoodType == HoodType.VENTILATED_CEILING
         val isVentless = input.hoodType == HoodType.VENTLESS_RECIRCULATING
 
@@ -220,11 +236,11 @@ fun HoodDiagramCanvas(
             style = TextStyle(
                 fontFamily = JetBrainsMonoFontFamily,
                 fontWeight = FontWeight.Medium,
-                fontSize = 7.5.sp,
-                color = crispLabel.copy(alpha = 0.75f)
+                fontSize = 8.4.sp,
+                color = crispLabel.copy(alpha = 0.85f)
             )
         )
-        drawText(slabLabelMeasure, topLeft = Offset(elevRight - slabLabelMeasure.size.width - 4.dp.toPx(), slabY - 11.dp.toPx()))
+        drawText(slabLabelMeasure, topLeft = Offset(elevRight - slabLabelMeasure.size.width - 4.dp.toPx(), slabY - 12.dp.toPx()))
 
         // Rear Structural Wall (when wall/backshelf/condensate)
         if (isWall) {
@@ -344,17 +360,81 @@ fun HoodDiagramCanvas(
         val ductCenterX = if (isWall) hoodLeft + hoodWidthPx * 0.34f else elevCenterX
         val ductTopY = slabY + 3.dp.toPx()
         if (isVentless) {
-            // Self-contained top recirculating discharge louver (no exterior duct riser)
+            // Self-contained top multi-stage filtration cabinet (Baffle -> HEPA -> Carbon + Inbuilt UL 300)
+            // Replaces empty ceiling void with proportional recirculating treatment unit above the canopy
+            val cabW = hoodWidthPx * 0.72f
+            val cabLeft = hoodLeft + (hoodWidthPx - cabW) / 2f
+            val maxCabH = (canopyTopY - slabY - 12.dp.toPx()).coerceIn(22.dp.toPx(), 46.dp.toPx())
+            val cabTop = canopyTopY - maxCabH
+
+            drawRoundRect(
+                color = hoodFill,
+                topLeft = Offset(cabLeft, cabTop),
+                size = Size(cabW, maxCabH),
+                cornerRadius = CornerRadius(4.dp.toPx())
+            )
+            drawRoundRect(
+                color = goldAccent,
+                topLeft = Offset(cabLeft, cabTop),
+                size = Size(cabW, maxCabH),
+                cornerRadius = CornerRadius(4.dp.toPx()),
+                style = Stroke(width = 1.6.dp.toPx())
+            )
+
+            // Horizontal filtration stage bands: Baffle -> H13 HEPA -> Carbon
+            val stageH = maxCabH / 3f
             drawRect(
-                color = goldAccent.copy(alpha = 0.25f),
-                topLeft = Offset(hoodLeft + hoodWidthPx * 0.20f, canopyTopY - 12.dp.toPx()),
-                size = Size(hoodWidthPx * 0.60f, 12.dp.toPx())
+                color = goldAccent.copy(alpha = 0.24f),
+                topLeft = Offset(cabLeft + 3.dp.toPx(), cabTop + stageH * 2f + 1.dp.toPx()),
+                size = Size(cabW - 6.dp.toPx(), stageH - 2.dp.toPx())
             )
             drawRect(
-                color = goldAccent,
-                topLeft = Offset(hoodLeft + hoodWidthPx * 0.20f, canopyTopY - 12.dp.toPx()),
-                size = Size(hoodWidthPx * 0.60f, 12.dp.toPx()),
-                style = Stroke(width = 1.4.dp.toPx())
+                color = sapphireGlow.copy(alpha = 0.28f),
+                topLeft = Offset(cabLeft + 3.dp.toPx(), cabTop + stageH + 1.dp.toPx()),
+                size = Size(cabW - 6.dp.toPx(), stageH - 2.dp.toPx())
+            )
+            drawRect(
+                color = supplyCyan.copy(alpha = 0.28f),
+                topLeft = Offset(cabLeft + 3.dp.toPx(), cabTop + 2.dp.toPx()),
+                size = Size(cabW - 6.dp.toPx(), stageH - 3.dp.toPx())
+            )
+
+            // Inbuilt UL 300 Suppression Cylinder Emblem on Right Side
+            val cylW = 9.dp.toPx()
+            val cylH = maxCabH * 0.72f
+            drawRoundRect(
+                color = Color(0xFFDC2626).copy(alpha = 0.85f),
+                topLeft = Offset(cabLeft + cabW - cylW - 4.dp.toPx(), canopyTopY - cylH - 3.dp.toPx()),
+                size = Size(cylW, cylH),
+                cornerRadius = CornerRadius(3.dp.toPx())
+            )
+
+            // Clean-Air Recirculation Louver Arrows exiting top-left and top-right into room
+            val pulseShift = flowPhase * 7.dp.toPx()
+            listOf(cabLeft + cabW * 0.26f, cabLeft + cabW * 0.56f).forEach { ax ->
+                drawLine(
+                    color = supplyCyan,
+                    start = Offset(ax, cabTop),
+                    end = Offset(ax, (cabTop - 8.dp.toPx() - pulseShift).coerceAtLeast(slabY + 2.dp.toPx())),
+                    strokeWidth = 2.dp.toPx(),
+                    cap = StrokeCap.Round
+                )
+            }
+            val ventlessTag = textMeasurer.measure(
+                text = "HEPA+CARBON+UL300",
+                style = TextStyle(
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 7.8.sp,
+                    color = crispLabel
+                )
+            )
+            drawText(
+                ventlessTag,
+                topLeft = Offset(
+                    cabLeft + ((cabW - ventlessTag.size.width) / 2f).coerceAtLeast(2.dp.toPx()),
+                    cabTop + (maxCabH - ventlessTag.size.height) / 2f
+                )
             )
         } else {
             drawRect(
@@ -527,16 +607,18 @@ fun HoodDiagramCanvas(
             )
         }
 
-        // Animated Exhaust Arrow in Riser
-        val arrowTravel = (canopyTopY - ductTopY).coerceAtLeast(10.dp.toPx())
-        val arrowY = canopyTopY - 3.dp.toPx() - flowPhase * (arrowTravel - 6.dp.toPx()).coerceAtLeast(4.dp.toPx())
-        drawLine(
-            color = goldAccent,
-            start = Offset(ductCenterX, (arrowY + 8.dp.toPx()).coerceAtMost(canopyTopY)),
-            end = Offset(ductCenterX, arrowY),
-            strokeWidth = 2.2.dp.toPx(),
-            cap = StrokeCap.Round
-        )
+        // Animated Exhaust Arrow in Riser (hidden for self-contained ventless hoods)
+        if (!isVentless) {
+            val arrowTravel = (canopyTopY - ductTopY).coerceAtLeast(10.dp.toPx())
+            val arrowY = canopyTopY - 3.dp.toPx() - flowPhase * (arrowTravel - 6.dp.toPx()).coerceAtLeast(4.dp.toPx())
+            drawLine(
+                color = goldAccent,
+                start = Offset(ductCenterX, (arrowY + 8.dp.toPx()).coerceAtMost(canopyTopY)),
+                end = Offset(ductCenterX, arrowY),
+                strokeWidth = 2.2.dp.toPx(),
+                cap = StrokeCap.Round
+            )
+        }
 
         // Elevation Dimension Callouts on Right Side of Elevation Pane
         val dimX1 = hoodRight + 10.dp.toPx()
@@ -552,7 +634,7 @@ fun HoodDiagramCanvas(
             style = TextStyle(
                 fontFamily = JetBrainsMonoFontFamily,
                 fontWeight = FontWeight.Bold,
-                fontSize = 8.sp,
+                fontSize = 8.6.sp,
                 color = goldAccent
             )
         )
@@ -575,7 +657,7 @@ fun HoodDiagramCanvas(
             style = TextStyle(
                 fontFamily = JetBrainsMonoFontFamily,
                 fontWeight = FontWeight.Bold,
-                fontSize = 7.8.sp,
+                fontSize = 8.4.sp,
                 color = sapphireGlow
             )
         )
@@ -596,7 +678,7 @@ fun HoodDiagramCanvas(
                 style = TextStyle(
                     fontFamily = JetBrainsMonoFontFamily,
                     fontWeight = FontWeight.SemiBold,
-                    fontSize = 7.5.sp,
+                    fontSize = 8.2.sp,
                     color = crispLabel
                 )
             )
@@ -619,7 +701,7 @@ fun HoodDiagramCanvas(
             style = TextStyle(
                 fontFamily = JetBrainsMonoFontFamily,
                 fontWeight = FontWeight.Bold,
-                fontSize = 7.5.sp,
+                fontSize = 8.2.sp,
                 color = rcpColor
             )
         )
@@ -645,7 +727,7 @@ fun HoodDiagramCanvas(
             style = TextStyle(
                 fontFamily = JetBrainsMonoFontFamily,
                 fontWeight = FontWeight.Bold,
-                fontSize = 7.5.sp,
+                fontSize = 8.4.sp,
                 color = sapphireGlow
             )
         )
@@ -662,11 +744,11 @@ fun HoodDiagramCanvas(
         val planW = (planRight - planLeft).coerceAtLeast(70.dp.toPx())
 
         val planHeader = textMeasurer.measure(
-            text = "RCP PLAN INTERSECTION",
+            text = "RCP PLAN ($openSidesCount OPEN SIDES)",
             style = TextStyle(
                 fontFamily = JetBrainsMonoFontFamily,
                 fontWeight = FontWeight.Bold,
-                fontSize = 8.5.sp,
+                fontSize = 9.0.sp,
                 color = goldAccent
             )
         )
@@ -717,13 +799,32 @@ fun HoodDiagramCanvas(
         val hoodPlanLeft = planLeft + (planW - rectW) / 2f
         val hoodPlanTop = boxTop + (boxH - rectH) / 2f
 
-        // Rear Wall line in Plan if wall-mounted
-        if (isWall) {
+        // Structural boundary walls in Plan View driven by openSidesMethod
+        if (hasRearWall) {
             drawLine(
                 color = goldAccent,
-                start = Offset(hoodPlanLeft - 4.dp.toPx(), hoodPlanTop - 2.dp.toPx()),
-                end = Offset(hoodPlanLeft + rectW + 4.dp.toPx(), hoodPlanTop - 2.dp.toPx()),
-                strokeWidth = 2.6.dp.toPx()
+                start = Offset(hoodPlanLeft - 4.dp.toPx(), hoodPlanTop - 3.dp.toPx()),
+                end = Offset(hoodPlanLeft + rectW + 4.dp.toPx(), hoodPlanTop - 3.dp.toPx()),
+                strokeWidth = 3.0.dp.toPx(),
+                cap = StrokeCap.Round
+            )
+        }
+        if (hasLeftEndWall) {
+            drawLine(
+                color = goldAccent,
+                start = Offset(hoodPlanLeft - 3.dp.toPx(), hoodPlanTop - 3.dp.toPx()),
+                end = Offset(hoodPlanLeft - 3.dp.toPx(), hoodPlanTop + rectH + 3.dp.toPx()),
+                strokeWidth = 3.0.dp.toPx(),
+                cap = StrokeCap.Round
+            )
+        }
+        if (hasRightEndWall) {
+            drawLine(
+                color = goldAccent,
+                start = Offset(hoodPlanLeft + rectW + 3.dp.toPx(), hoodPlanTop - 3.dp.toPx()),
+                end = Offset(hoodPlanLeft + rectW + 3.dp.toPx(), hoodPlanTop + rectH + 3.dp.toPx()),
+                strokeWidth = 3.0.dp.toPx(),
+                cap = StrokeCap.Round
             )
         }
 
@@ -823,7 +924,7 @@ fun HoodDiagramCanvas(
             style = TextStyle(
                 fontFamily = JetBrainsMonoFontFamily,
                 fontWeight = FontWeight.Medium,
-                fontSize = 7.6.sp,
+                fontSize = 8.4.sp,
                 color = crispLabel
             )
         )

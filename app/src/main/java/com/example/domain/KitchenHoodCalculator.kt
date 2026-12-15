@@ -18,6 +18,64 @@ object KitchenHoodCalculator {
         150, 200, 250, 300, 315, 355, 400, 450, 500, 560, 600, 630, 710, 800, 900, 1000, 1120, 1250
     )
 
+    data class OptimumVelocitySpec(
+        val optimumMainDuctVelocityMs: Double,
+        val optimumSpigotVelocityMs: Double,
+        val codeMinSpigotVelocityMs: Double,
+        val codeMaxSpigotVelocityMs: Double,
+        val maxMainDuctVelocityMs: Double,
+        val codeBasisLabel: String
+    )
+
+    fun resolveOptimumVelocities(input: HoodCalculationInput): OptimumVelocitySpec {
+        val isTypeII = input.hoodType == HoodType.CONDENSATE_HOOD ||
+            input.hoodType == HoodType.TYPE_II_HEAT_EXHAUST
+        val isSolidFuel = isSolidFuelActive(input) || input.hoodType == HoodType.WATER_MIST_WASH_HOOD
+        val isOpen = input.kitchenLayout == KitchenLayoutType.OPEN_KITCHEN
+        return when {
+            isTypeII -> OptimumVelocitySpec(
+                optimumMainDuctVelocityMs = 6.0,
+                optimumSpigotVelocityMs = 5.5,
+                codeMinSpigotVelocityMs = 4.0,
+                codeMaxSpigotVelocityMs = 7.0,
+                maxMainDuctVelocityMs = 8.0,
+                codeBasisLabel = "IMC §507.3 • BESA DW/172 Type II Steam/Heat (4.0–7.0 m/s) • EN 16282"
+            )
+            isSolidFuel -> OptimumVelocitySpec(
+                optimumMainDuctVelocityMs = 8.5,
+                optimumSpigotVelocityMs = 8.0,
+                codeMinSpigotVelocityMs = 6.5,
+                codeMaxSpigotVelocityMs = 9.5,
+                maxMainDuctVelocityMs = 10.5,
+                codeBasisLabel = "NFPA 96 §8.2.2 (≥ 2.54 min / Heavy Transport) • BESA DW/172 (6.5–9.5 m/s) • ASHRAE 154"
+            )
+            input.duty == CookingDuty.HEAVY -> OptimumVelocitySpec(
+                optimumMainDuctVelocityMs = if (isOpen) 7.5 else input.selectedCountry.recommendedDuctVelocityMs.coerceIn(7.2, 8.5),
+                optimumSpigotVelocityMs = 7.6,
+                codeMinSpigotVelocityMs = 6.0,
+                codeMaxSpigotVelocityMs = 9.0,
+                maxMainDuctVelocityMs = if (isOpen) 8.5 else 10.5,
+                codeBasisLabel = "ASHRAE Std 154 (7.6 m/s / 1500 fpm) • BESA DW/172 (6.0–8.5 m/s) • NFPA 96 ≥ 2.54 m/s • ${input.selectedCountry.shortCode}"
+            )
+            isOpen -> OptimumVelocitySpec(
+                optimumMainDuctVelocityMs = 6.8,
+                optimumSpigotVelocityMs = 6.5,
+                codeMinSpigotVelocityMs = 5.5,
+                codeMaxSpigotVelocityMs = 8.0,
+                maxMainDuctVelocityMs = 8.5,
+                codeBasisLabel = "BESA DW/172 (6.0–8.0 m/s) • VDI 2052 Acoustic (5.0–8.0 m/s) • EN 16282 • NFPA 96 ≥ 2.54 m/s"
+            )
+            else -> OptimumVelocitySpec(
+                optimumMainDuctVelocityMs = input.selectedCountry.recommendedDuctVelocityMs.coerceIn(6.5, 8.2),
+                optimumSpigotVelocityMs = input.selectedCountry.recommendedDuctVelocityMs.coerceIn(6.5, 7.6),
+                codeMinSpigotVelocityMs = 6.0,
+                codeMaxSpigotVelocityMs = 8.5,
+                maxMainDuctVelocityMs = 10.0,
+                codeBasisLabel = "BESA DW/172 (6.0–8.0 m/s) • ASHRAE 154 (7.6 m/s) • NFPA 96 ≥ 2.54 m/s • ${input.selectedCountry.shortCode}"
+            )
+        }
+    }
+
     fun calculateAll(input: HoodCalculationInput): FullCalculationBundle {
         val sanitized = sanitizeInput(input)
         val hoodRecommendation = recommendHoodType(sanitized)
@@ -86,21 +144,8 @@ object KitchenHoodCalculator {
         val input = sanitizeInput(rawInput)
 
         val canopyFaceAreaM2 = input.hoodLengthM * input.hoodDepthM
-        val openPerimeterM = when (input.hoodType) {
-            HoodType.WALL_CANOPY,
-            HoodType.CONDENSATE_HOOD,
-            HoodType.TYPE_II_HEAT_EXHAUST,
-            HoodType.WATER_MIST_WASH_HOOD,
-            HoodType.ADVANCED_FILTRATION_HOOD,
-            HoodType.VENTLESS_RECIRCULATING -> input.hoodLengthM + (2.0 * input.hoodDepthM)
-            HoodType.ISLAND_SINGLE,
-            HoodType.DOUBLE_ISLAND,
-            HoodType.VENTILATED_CEILING,
-            HoodType.OUTDOOR_PATIO -> 2.0 * (input.hoodLengthM + input.hoodDepthM)
-            HoodType.BACKSHELF -> input.hoodLengthM + input.hoodDepthM
-            HoodType.EYEBROW -> input.hoodLengthM + (0.6 * input.hoodDepthM)
-            HoodType.PASSOVER -> (2.0 * input.hoodLengthM) + input.hoodDepthM
-        }
+        val openSidesProfile = resolveOpenSidesProfile(input)
+        val openPerimeterM = openSidesProfile.openPerimeterM
         val openCurtainAreaM2 = openPerimeterM * input.clearanceHeightM
 
         val ductAreaM2 = when (input.ductShape) {
@@ -109,12 +154,17 @@ object KitchenHoodCalculator {
         }.coerceAtLeast(0.01)
 
         val applianceLengthM = max(0.4, input.hoodLengthM - (2.0 * input.overhangM))
-        val applianceDepthM = when (input.hoodType) {
-            HoodType.ISLAND_SINGLE,
-            HoodType.DOUBLE_ISLAND,
-            HoodType.VENTILATED_CEILING,
-            HoodType.PASSOVER,
-            HoodType.OUTDOOR_PATIO -> max(0.4, input.hoodDepthM - (2.0 * input.overhangM))
+        val applianceDepthM = when {
+            openSidesProfile.openSidesCount >= 4 ||
+                input.hoodType in listOf(
+                    HoodType.ISLAND_SINGLE,
+                    HoodType.DOUBLE_ISLAND,
+                    HoodType.VENTILATED_CEILING,
+                    HoodType.PASSOVER,
+                    HoodType.OUTDOOR_PATIO
+                ) ||
+                input.openSidesMethod == HoodOpenSidesMethod.BOTH_SIDES_OPEN ->
+                max(0.4, input.hoodDepthM - (2.0 * input.overhangM))
             else -> max(0.35, input.hoodDepthM - input.overhangM)
         }
         val hydraulicDiameterM = (2.0 * applianceLengthM * applianceDepthM) / (applianceLengthM + applianceDepthM)
@@ -128,23 +178,30 @@ object KitchenHoodCalculator {
                 input = input,
                 canopyFaceAreaM2 = canopyFaceAreaM2,
                 sensibleConvectiveKw = sensibleConvectiveKw,
-                hydraulicDiameterM = hydraulicDiameterM
+                hydraulicDiameterM = hydraulicDiameterM,
+                exposureFactor = openSidesProfile.dw172Factor
             )
-            CalculationStandard.ASTM -> computeAstm(input = input)
+            CalculationStandard.ASTM -> computeAstm(
+                input = input,
+                exposureFactor = openSidesProfile.astmExposureMultiplier
+            )
             CalculationStandard.VDI_2052 -> computeVdi2052(
                 input = input,
                 canopyFaceAreaM2 = canopyFaceAreaM2,
                 sensibleConvectiveKw = sensibleConvectiveKw,
-                hydraulicDiameterM = hydraulicDiameterM
+                hydraulicDiameterM = hydraulicDiameterM,
+                exposureFactor = openSidesProfile.vdiPositionFactor
             )
             CalculationStandard.SS_53 -> computeSs53(
                 input = input,
                 canopyFaceAreaM2 = canopyFaceAreaM2,
-                openCurtainAreaM2 = openCurtainAreaM2
+                openCurtainAreaM2 = openCurtainAreaM2,
+                exposureFactor = openSidesProfile.ss53Factor
             )
             CalculationStandard.NFPA_96 -> computeNfpa96(
                 input = input,
-                openCurtainAreaM2 = openCurtainAreaM2
+                openCurtainAreaM2 = openCurtainAreaM2,
+                exposureFactor = openSidesProfile.astmExposureMultiplier
             )
         }
 
@@ -193,6 +250,8 @@ object KitchenHoodCalculator {
             }
         }
 
+        val optVel = resolveOptimumVelocities(input)
+
         return StandardCalculationResult(
             standard = standard,
             flowM3PerHour = flowM3h,
@@ -215,6 +274,8 @@ object KitchenHoodCalculator {
             maxEquipmentCoefficient = maxEquipCoeff,
             governingCoefficientEquipment = governingEquipName,
             baseFlowBeforeCoefficientM3h = baseFlowM3h,
+            optimumDuctVelocityMs = optVel.optimumMainDuctVelocityMs,
+            optimumDuctCodeBasis = optVel.codeBasisLabel,
             governingBasis = finalBasis,
             formulaBreakdown = finalBreakdown,
             complianceNotes = notes
@@ -227,21 +288,8 @@ object KitchenHoodCalculator {
     ): CountryCalculationResult {
         val input = sanitizeInput(rawInput)
         val canopyFaceAreaM2 = input.hoodLengthM * input.hoodDepthM
-        val openPerimeterM = when (input.hoodType) {
-            HoodType.WALL_CANOPY,
-            HoodType.CONDENSATE_HOOD,
-            HoodType.TYPE_II_HEAT_EXHAUST,
-            HoodType.WATER_MIST_WASH_HOOD,
-            HoodType.ADVANCED_FILTRATION_HOOD,
-            HoodType.VENTLESS_RECIRCULATING -> input.hoodLengthM + (2.0 * input.hoodDepthM)
-            HoodType.ISLAND_SINGLE,
-            HoodType.DOUBLE_ISLAND,
-            HoodType.VENTILATED_CEILING,
-            HoodType.OUTDOOR_PATIO -> 2.0 * (input.hoodLengthM + input.hoodDepthM)
-            HoodType.BACKSHELF -> input.hoodLengthM + input.hoodDepthM
-            HoodType.EYEBROW -> input.hoodLengthM + (0.6 * input.hoodDepthM)
-            HoodType.PASSOVER -> (2.0 * input.hoodLengthM) + input.hoodDepthM
-        }
+        val openSidesProfile = resolveOpenSidesProfile(input)
+        val openPerimeterM = openSidesProfile.openPerimeterM
         val openCurtainAreaM2 = openPerimeterM * input.clearanceHeightM
         val ductAreaM2 = when (input.ductShape) {
             DuctShape.RECTANGULAR -> (input.ductWidthMm / 1000.0) * (input.ductHeightMm / 1000.0)
@@ -298,7 +346,7 @@ object KitchenHoodCalculator {
                     CookingDuty.HEAVY -> 0.65
                     CookingDuty.EXTRA_HEAVY -> 0.75
                 }
-                val gbFaceM3h = targetFaceVel * canopyFaceAreaM2 * input.hoodType.dw172Factor * 3600.0 * maxEquipCoeff
+                val gbFaceM3h = targetFaceVel * canopyFaceAreaM2 * openSidesProfile.dw172Factor * 3600.0 * maxEquipCoeff
                 val openVel = if (input.duty == CookingDuty.HEAVY || input.duty == CookingDuty.EXTRA_HEAVY) 0.40 else 0.30
                 val gbOpenM3h = openVel * openCurtainAreaM2 * 3600.0 * maxEquipCoeff
                 val flow = max(gbFaceM3h, gbOpenM3h)
@@ -311,7 +359,7 @@ object KitchenHoodCalculator {
                     flow,
                     gov,
                     listOf(
-                        "GB 50736 Hood Face Area Flow (${fmt2(targetFaceVel)} m/s × ${fmt2(canopyFaceAreaM2)} m² × ${fmt2(input.hoodType.dw172Factor)} × ${fmt2(maxEquipCoeff)}×) = ${fmt0(gbFaceM3h)} m³/h",
+                        "GB 50736 Hood Face Area Flow (${fmt2(targetFaceVel)} m/s × ${fmt2(canopyFaceAreaM2)} m² × ${fmt2(openSidesProfile.dw172Factor)} × ${fmt2(maxEquipCoeff)}×) = ${fmt0(gbFaceM3h)} m³/h",
                         "GB 50736 Open-Curtain Check (${fmt2(openVel)} m/s × ${fmt2(openCurtainAreaM2)} m²) = ${fmt0(gbOpenM3h)} m³/h",
                         "Governing China Design = ${fmt0(flow)} m³/h | GB 17713 / GB 18483 ESP purifier required"
                     )
@@ -348,7 +396,7 @@ object KitchenHoodCalculator {
                     CookingDuty.HEAVY -> 0.45
                     CookingDuty.EXTRA_HEAVY -> 0.55
                 }
-                val is3103FlowM3h = isFaceVel * canopyFaceAreaM2 * input.hoodType.dw172Factor * 3600.0 * maxEquipCoeff
+                val is3103FlowM3h = isFaceVel * canopyFaceAreaM2 * openSidesProfile.dw172Factor * 3600.0 * maxEquipCoeff
                 val flow = max(is3103FlowM3h, astmRes.flowM3PerHour)
                 val gov = if (is3103FlowM3h >= astmRes.flowM3PerHour) {
                     "IS 3103 / NBC India Canopy Face Velocity (${fmt2(isFaceVel)} m/s) Governs"
@@ -359,7 +407,7 @@ object KitchenHoodCalculator {
                     flow,
                     gov,
                     listOf(
-                        "IS 3103 Face Velocity (${fmt2(isFaceVel)} m/s × ${fmt2(canopyFaceAreaM2)} m² × ${fmt2(input.hoodType.dw172Factor)}) = ${fmt0(is3103FlowM3h)} m³/h",
+                        "IS 3103 Face Velocity (${fmt2(isFaceVel)} m/s × ${fmt2(canopyFaceAreaM2)} m² × ${fmt2(openSidesProfile.dw172Factor)}) = ${fmt0(is3103FlowM3h)} m³/h",
                         "ASHRAE / IMC Linear Cross-Check = ${fmt0(astmRes.flowM3PerHour)} m³/h",
                         "Governing India Design = ${fmt0(flow)} m³/h | IS 18271 fire suppression & ≥ 1.6 mm MS / 1.2 mm SS welded duct"
                     )
@@ -372,7 +420,7 @@ object KitchenHoodCalculator {
                     CookingDuty.HEAVY -> 0.46
                     CookingDuty.EXTRA_HEAVY -> 0.55
                 }
-                val nbrFaceM3h = nbrFaceVel * canopyFaceAreaM2 * input.hoodType.dw172Factor * 3600.0 * maxEquipCoeff
+                val nbrFaceM3h = nbrFaceVel * canopyFaceAreaM2 * openSidesProfile.dw172Factor * 3600.0 * maxEquipCoeff
                 val flow = max(nbrFaceM3h, astmRes.flowM3PerHour)
                 val gov = if (nbrFaceM3h >= astmRes.flowM3PerHour) {
                     "ABNT NBR 14518 / 16401 Face Capture Velocity Governs"
@@ -408,7 +456,7 @@ object KitchenHoodCalculator {
                     CookingDuty.HEAVY -> 0.45
                     CookingDuty.EXTRA_HEAVY -> 0.55
                 }
-                val sansFaceM3h = sansFaceVel * canopyFaceAreaM2 * input.hoodType.ss53Factor * 3600.0 * maxEquipCoeff
+                val sansFaceM3h = sansFaceVel * canopyFaceAreaM2 * openSidesProfile.ss53Factor * 3600.0 * maxEquipCoeff
                 val flow = max(sansFaceM3h, nfpaRes.flowM3PerHour)
                 val gov = if (sansFaceM3h >= nfpaRes.flowM3PerHour) {
                     "SANS 1850 Canopy Face Velocity (${fmt2(sansFaceVel)} m/s) Governs"
@@ -419,7 +467,7 @@ object KitchenHoodCalculator {
                     flow,
                     gov,
                     listOf(
-                        "SANS 1850 Face Velocity (${fmt2(sansFaceVel)} m/s × ${fmt2(canopyFaceAreaM2)} m² × ${fmt2(input.hoodType.ss53Factor)}) = ${fmt0(sansFaceM3h)} m³/h",
+                        "SANS 1850 Face Velocity (${fmt2(sansFaceVel)} m/s × ${fmt2(canopyFaceAreaM2)} m² × ${fmt2(openSidesProfile.ss53Factor)}) = ${fmt0(sansFaceM3h)} m³/h",
                         "NFPA 96 Open-Curtain Check = ${fmt0(nfpaRes.flowM3PerHour)} m³/h",
                         "Governing South Africa Design = ${fmt0(flow)} m³/h | SANS 10400 Part O & Part T compliance"
                     )
@@ -499,7 +547,7 @@ object KitchenHoodCalculator {
                     CookingDuty.HEAVY -> 0.38
                     CookingDuty.EXTRA_HEAVY -> 0.50
                 }
-                val asFaceM3h = asFaceVel * canopyFaceAreaM2 * input.hoodType.ss53Factor * 3600.0 * maxEquipCoeff
+                val asFaceM3h = asFaceVel * canopyFaceAreaM2 * openSidesProfile.ss53Factor * 3600.0 * maxEquipCoeff
                 val asCapM3h = asCapVel * openCurtainAreaM2 * 3600.0 * maxEquipCoeff
                 val flow = maxOf(asFaceM3h, asCapM3h, dw172Res.flowM3PerHour)
                 val gov = when {
@@ -513,7 +561,7 @@ object KitchenHoodCalculator {
                     flow,
                     gov,
                     listOf(
-                        "AS 1668.2-2024 Face Flow (${fmt2(asFaceVel)} m/s × ${fmt2(input.hoodType.ss53Factor)}) = ${fmt0(asFaceM3h)} m³/h",
+                        "AS 1668.2-2024 Face Flow (${fmt2(asFaceVel)} m/s × ${fmt2(openSidesProfile.ss53Factor)}) = ${fmt0(asFaceM3h)} m³/h",
                         "AS 1668.2-2024 Open-Perimeter Capture (${fmt2(asCapVel)} m/s) = ${fmt0(asCapM3h)} m³/h",
                         "Governing Australia Design = ${fmt0(flow)} m³/h | NCC & AS 1668.1-2015 welded grease shaft"
                     )
@@ -581,7 +629,7 @@ object KitchenHoodCalculator {
                     CookingDuty.HEAVY -> 0.45
                     CookingDuty.EXTRA_HEAVY -> 0.55
                 }
-                val erpFaceM3h = erpFaceVel * canopyFaceAreaM2 * input.hoodType.dw172Factor * 3600.0 * maxEquipCoeff
+                val erpFaceM3h = erpFaceVel * canopyFaceAreaM2 * openSidesProfile.dw172Factor * 3600.0 * maxEquipCoeff
                 val flow = max(vdiRes.flowM3PerHour, erpFaceM3h)
                 val gov = if (vdiRes.flowM3PerHour >= erpFaceM3h) {
                     "NF EN 16282 Thermal Plume (ERP Art. GC) Governs"
@@ -605,7 +653,7 @@ object KitchenHoodCalculator {
                     CookingDuty.HEAVY -> 0.45
                     CookingDuty.EXTRA_HEAVY -> 0.55
                 }
-                val uniFlow = uniFaceVel * canopyFaceAreaM2 * input.hoodType.dw172Factor * 3600.0 * maxEquipCoeff
+                val uniFlow = uniFaceVel * canopyFaceAreaM2 * openSidesProfile.dw172Factor * 3600.0 * maxEquipCoeff
                 val flow = max(vdiRes.flowM3PerHour, uniFlow)
                 val gov = if (vdiRes.flowM3PerHour >= uniFlow) {
                     "UNI EN 16282 Thermal Plume (DM 08/11/2019) Governs"
@@ -629,7 +677,7 @@ object KitchenHoodCalculator {
                     CookingDuty.HEAVY -> 0.46
                     CookingDuty.EXTRA_HEAVY -> 0.55
                 }
-                val une100165M3h = uneFaceVel * canopyFaceAreaM2 * input.hoodType.dw172Factor * 3600.0 * maxEquipCoeff
+                val une100165M3h = uneFaceVel * canopyFaceAreaM2 * openSidesProfile.dw172Factor * 3600.0 * maxEquipCoeff
                 val flow = max(vdiRes.flowM3PerHour, une100165M3h)
                 val gov = if (vdiRes.flowM3PerHour >= une100165M3h) {
                     "UNE-EN 16282 Thermal Plume (CTE DB-SI) Governs"
@@ -715,7 +763,7 @@ object KitchenHoodCalculator {
                     CookingDuty.HEAVY -> 0.48
                     CookingDuty.EXTRA_HEAVY -> 0.55
                 }
-                val shaseFaceM3h = shaseFaceVel * canopyFaceAreaM2 * input.hoodType.ss53Factor * 3600.0 * maxEquipCoeff
+                val shaseFaceM3h = shaseFaceVel * canopyFaceAreaM2 * openSidesProfile.ss53Factor * 3600.0 * maxEquipCoeff
                 val bslFuelM3h = (input.effectiveConnectedKw * input.simultaneityFactor * 42.0 * input.fuelType.dw172ConvectiveBoost) * maxEquipCoeff
                 val flow = maxOf(shaseFaceM3h, bslFuelM3h, ss53Res.flowM3PerHour)
                 val gov = when {
@@ -727,7 +775,7 @@ object KitchenHoodCalculator {
                     flow,
                     gov,
                     listOf(
-                        "SHASE-S 102 Face Capture (${fmt2(shaseFaceVel)} m/s × ${fmt2(input.hoodType.ss53Factor)}) = ${fmt0(shaseFaceM3h)} m³/h",
+                        "SHASE-S 102 Face Capture (${fmt2(shaseFaceVel)} m/s × ${fmt2(openSidesProfile.ss53Factor)}) = ${fmt0(shaseFaceM3h)} m³/h",
                         "Japan BSL Order Art. 20-3 Fuel/Heat Waste-Gas Check = ${fmt0(bslFuelM3h)} m³/h",
                         "Governing Japan Design = ${fmt0(flow)} m³/h | Shōbōhō 1.5 mm duct + 100 mm rockwool"
                     )
@@ -740,13 +788,13 @@ object KitchenHoodCalculator {
                     CookingDuty.HEAVY -> 0.62
                     CookingDuty.EXTRA_HEAVY -> 0.70
                 }
-                val koshaFlow = koshaVel * canopyFaceAreaM2 * input.hoodType.ss53Factor * 3600.0 * maxEquipCoeff
+                val koshaFlow = koshaVel * canopyFaceAreaM2 * openSidesProfile.ss53Factor * 3600.0 * maxEquipCoeff
                 val flow = max(koshaFlow, ss53Res.flowM3PerHour)
                 Triple(
                     flow,
                     "KOSHA Kitchen Ventilation Guide (${fmt2(koshaVel)} m/s Capture)",
                     listOf(
-                        "KOSHA Occupational Fume Control (${fmt2(koshaVel)} m/s × ${fmt2(canopyFaceAreaM2)} m² × ${fmt2(input.hoodType.ss53Factor)}) = ${fmt0(koshaFlow)} m³/h",
+                        "KOSHA Occupational Fume Control (${fmt2(koshaVel)} m/s × ${fmt2(canopyFaceAreaM2)} m² × ${fmt2(openSidesProfile.ss53Factor)}) = ${fmt0(koshaFlow)} m³/h",
                         "Korean Mechanical Standards & NFPC 101 Type K Hood Suppression",
                         "Governing South Korea Design = ${fmt0(flow)} m³/h"
                     )
@@ -759,7 +807,7 @@ object KitchenHoodCalculator {
                     CookingDuty.HEAVY -> 0.50
                     CookingDuty.EXTRA_HEAVY -> 0.58
                 }
-                val hkFaceM3h = hkFaceVel * canopyFaceAreaM2 * input.hoodType.ss53Factor * 3600.0 * maxEquipCoeff
+                val hkFaceM3h = hkFaceVel * canopyFaceAreaM2 * openSidesProfile.ss53Factor * 3600.0 * maxEquipCoeff
                 val flow = maxOf(hkFaceM3h, ss53Res.flowM3PerHour, nfpaRes.flowM3PerHour)
                 val gov = when {
                     hkFaceM3h >= nfpaRes.flowM3PerHour && hkFaceM3h >= ss53Res.flowM3PerHour ->
@@ -783,7 +831,7 @@ object KitchenHoodCalculator {
                     CookingDuty.HEAVY -> 0.55
                     CookingDuty.EXTRA_HEAVY -> 0.65
                 }
-                val twFaceM3h = twFaceVel * canopyFaceAreaM2 * input.hoodType.ss53Factor * 3600.0 * maxEquipCoeff
+                val twFaceM3h = twFaceVel * canopyFaceAreaM2 * openSidesProfile.ss53Factor * 3600.0 * maxEquipCoeff
                 val flow = maxOf(twFaceM3h, ss53Res.flowM3PerHour, nfpaRes.flowM3PerHour)
                 Triple(
                     flow,
@@ -821,7 +869,7 @@ object KitchenHoodCalculator {
                     CookingDuty.HEAVY -> 0.45
                     CookingDuty.EXTRA_HEAVY -> 0.55
                 }
-                val sniM3h = sniVel * canopyFaceAreaM2 * input.hoodType.ss53Factor * 3600.0 * maxEquipCoeff
+                val sniM3h = sniVel * canopyFaceAreaM2 * openSidesProfile.ss53Factor * 3600.0 * maxEquipCoeff
                 val flow = maxOf(sniM3h, nfpaRes.flowM3PerHour, astmRes.flowM3PerHour)
                 val gov = if (sniM3h >= nfpaRes.flowM3PerHour && sniM3h >= astmRes.flowM3PerHour) {
                     "SNI 03-6572-2001 Canopy Face Capture (${fmt2(sniVel)} m/s) Governs"
@@ -1432,16 +1480,54 @@ object KitchenHoodCalculator {
         chefGuidance.add("Chef Comfort & Radiant Relief: Deliver conditioned air (${input.kitchenLayout.supplyDesignTempC}) behind the chef standing zone at ≤ ${fmt2(input.kitchenLayout.maxDiffuserVelocityMs)} m/s — recommended ${fmt0(recommendedConditionedChefZoneM3h)} m³/h (${fmt0(recommendedConditionedChefZoneCfm)} CFM) conditioned chef-zone MUA.")
         chefGuidance.addAll(profile.chefComfortAndSafetyNotes)
 
+        val mechSupplyPct = if (primary.flowM3PerHour > 0.0) {
+            ((mechSupplyM3h / primary.flowM3PerHour) * 100.0).roundToInt().coerceIn(0, 100)
+        } else 85
+        val negPressurePct = (100 - mechSupplyPct).coerceAtLeast(0)
+        val transferLs = transferM3h * M3H_TO_LS
+        val isBoh15Compliant = if (input.kitchenLayout == KitchenLayoutType.BACK_OF_HOUSE) {
+            negPressurePct in 10..20
+        } else {
+            negPressurePct in 5..45
+        }
+
+        // BOH maintains 15% negative pressure (85% mechanical supply / 15% inward transfer air).
+        // Open Kitchen recommends optimum ~60% conditioned air near the kitchen work area (<= 0.25 m/s)
+        // and the remaining 40% inward Transfer Air from Fine Dining so cooking smell never enters fine dining & zero smoke spills.
+        val recWorkAreaPct = if (input.kitchenLayout == KitchenLayoutType.OPEN_KITCHEN) 60 else 85
+        val recWorkAreaM3h = primary.flowM3PerHour * (recWorkAreaPct / 100.0)
+        val recWorkAreaCfm = recWorkAreaM3h / CFM_TO_M3H
+        val recWorkAreaLs = recWorkAreaM3h * M3H_TO_LS
+        val recTransferPct = 100 - recWorkAreaPct
+        val recTransferM3h = (primary.flowM3PerHour - recWorkAreaM3h).coerceAtLeast(0.0)
+        val recTransferCfm = recTransferM3h / CFM_TO_M3H
+        val recTransferLs = recTransferM3h * M3H_TO_LS
+
+        val balanceHeadline = if (input.kitchenLayout == KitchenLayoutType.BACK_OF_HOUSE) {
+            "BOH 15% Negative Pressure Containment (85% Mechanical Supply / 15% Transfer Air)"
+        } else {
+            "Open Kitchen Odor & Spillage Control ($recWorkAreaPct% Work-Area Supply + $recTransferPct% Fine-Dining Transfer Air)"
+        }
+        val balanceGuidance = if (input.kitchenLayout == KitchenLayoutType.BACK_OF_HOUSE) {
+            "Maintain 15% negative pressure (${fmt0(recTransferM3h)} m³/h / ${fmt0(recTransferCfm)} CFM inward transfer air; currently $negPressurePct% = ${fmt0(transferM3h)} m³/h) holding -10 to -20 Pa so BOH cooking heat and odors remain strictly contained."
+        } else {
+            "Deliver optimum $recWorkAreaPct% (${fmt0(recWorkAreaM3h)} m³/h / ${fmt0(recWorkAreaCfm)} CFM / ${fmt0(recWorkAreaLs)} L/s) conditioned supply gently near the chef work area (≤ 0.25 m/s)${if (input.supplyThroughHood) " (including ${fmt0(hoodIntegratedSupplyM3h)} m³/h through hood)" else ""}, and draw the remaining $recTransferPct% (${fmt0(recTransferM3h)} m³/h / ${fmt0(recTransferCfm)} CFM / ${fmt0(recTransferLs)} L/s) as inward Transfer Air from the fine dining zone (-5 to -15 Pa) so cooking odors and smells never enter fine dining and thermal plumes experience zero smoke spillage."
+        }
+
         val notes = mutableListOf<String>()
         notes.add(input.kitchenLayout.engineeringGuidance)
+        notes.add(balanceGuidance)
         notes.add(input.supplyDeliveryMethod.technicalNote)
         notes.add("${input.selectedCountry.shortCode} Weather Supply Strategy (${profile.climateZoneTitle}): ${profile.countrySupplyAirStrategy}")
         notes.add("Untreated Hood Induction Verdict (${effectiveVerdict.shortLabel}, Max ${effectiveMaxPct}%): Safe induction cap ${fmt0(recommendedSafeInductionM3h)} m³/h (${fmt0(recommendedSafeInductionCfm)} CFM) @ ${profile.recommendedInductionTempRange}; Filtration: ${profile.intakeFiltrationSpec}.")
         if (input.supplyThroughHood) {
             notes.add(hoodSupplySizingNote)
         }
-        if (input.kitchenLayout == KitchenLayoutType.OPEN_KITCHEN && input.makeUpAirRatio < 0.85) {
-            notes.add("ALERT: Open Kitchen make-up air (${fmt0(input.makeUpAirRatio * 100)}%) is below 85%; excessive dining transfer may cause HVAC imbalance or noise at pass-through.")
+        if (input.kitchenLayout == KitchenLayoutType.OPEN_KITCHEN && input.makeUpAirRatio < 0.55) {
+            notes.add("ALERT: Open Kitchen mechanical work-area make-up air (${fmt0(input.makeUpAirRatio * 100)}%) is below 55%; excessive dining transfer (> 45%) may create cold draft across the pass-through.")
+        }
+        if (input.kitchenLayout == KitchenLayoutType.BACK_OF_HOUSE && negPressurePct < 12) {
+            notes.add("BOH PRESSURE NOTE: Current negative pressure margin ($negPressurePct%) is below the recommended 15% target; reduce supply ratio to 85% to safeguard odor containment.")
         }
         if (!input.supplyThroughHood && input.supplyDeliveryMethod == SupplyAirDeliveryMethod.HOOD_FRONT_PERFORATED) {
             notes.add("DW172 / ASHRAE Warning: Limit hood-integrated front supply to ≤ 20% of total MUA (${fmt0(mechSupplyM3h * 0.20)} m³/h) or enable 'Supply Through Hood' above for dimension-optimized laminar sizing.")
@@ -1485,7 +1571,21 @@ object KitchenHoodCalculator {
             recommendedConditionedChefZoneM3h = recommendedConditionedChefZoneM3h,
             recommendedConditionedChefZoneCfm = recommendedConditionedChefZoneCfm,
             exceedsSafeUntreatedInductionLimit = exceedsSafeUntreatedLimit,
-            chefComfortAndSafetyGuidance = chefGuidance
+            chefComfortAndSafetyGuidance = chefGuidance,
+            transferAirLs = transferLs,
+            mechanicalSupplyPct = mechSupplyPct,
+            negativePressurePct = negPressurePct,
+            isBohNegativePressure15Compliant = isBoh15Compliant,
+            recommendedWorkAreaSupplyPct = recWorkAreaPct,
+            recommendedWorkAreaSupplyM3h = recWorkAreaM3h,
+            recommendedWorkAreaSupplyCfm = recWorkAreaCfm,
+            recommendedWorkAreaSupplyLs = recWorkAreaLs,
+            recommendedDiningTransferAirPct = recTransferPct,
+            recommendedDiningTransferAirM3h = recTransferM3h,
+            recommendedDiningTransferAirCfm = recTransferCfm,
+            recommendedDiningTransferAirLs = recTransferLs,
+            airflowBalanceHeadline = balanceHeadline,
+            airflowBalanceGuidance = balanceGuidance
         )
     }
 
@@ -1741,21 +1841,93 @@ object KitchenHoodCalculator {
         val breakdown: List<String>
     )
 
+    private data class OpenSidesProfile(
+        val openPerimeterM: Double,
+        val openSidesCount: Int,
+        val dw172Factor: Double,
+        val vdiPositionFactor: Double,
+        val ss53Factor: Double,
+        val astmExposureMultiplier: Double,
+        val summaryLabel: String
+    )
+
+    private fun resolveOpenSidesProfile(input: HoodCalculationInput): OpenSidesProfile {
+        val len = input.hoodLengthM
+        val dep = input.hoodDepthM
+        val specialBaseModifier = when (input.hoodType) {
+            HoodType.BACKSHELF -> 0.90
+            HoodType.EYEBROW -> 0.88
+            HoodType.VENTILATED_CEILING -> 1.25
+            HoodType.WATER_MIST_WASH_HOOD -> 1.05
+            HoodType.ADVANCED_FILTRATION_HOOD -> 1.02
+            HoodType.OUTDOOR_PATIO -> 1.32
+            else -> 1.00
+        }
+
+        if (input.openSidesMethod == HoodOpenSidesMethod.AUTO_FROM_HOOD_TYPE) {
+            val (perim, count, summary) = when (input.hoodType) {
+                HoodType.WALL_CANOPY,
+                HoodType.CONDENSATE_HOOD,
+                HoodType.TYPE_II_HEAT_EXHAUST,
+                HoodType.WATER_MIST_WASH_HOOD,
+                HoodType.ADVANCED_FILTRATION_HOOD,
+                HoodType.VENTLESS_RECIRCULATING -> Triple(len + 2.0 * dep, 3, "3 open sides (front + left + right overhang)")
+                HoodType.ISLAND_SINGLE,
+                HoodType.DOUBLE_ISLAND,
+                HoodType.VENTILATED_CEILING,
+                HoodType.OUTDOOR_PATIO -> Triple(2.0 * (len + dep), 4, "4 open sides (full island / exposed perimeter)")
+                HoodType.BACKSHELF -> Triple(len + dep, 2, "2 open zones (compact front + side overhang)")
+                HoodType.EYEBROW -> Triple(len + 0.6 * dep, 1, "1 open front door face (compact eyebrow)")
+                HoodType.PASSOVER -> Triple((2.0 * len) + dep, 3, "Both front/rear pass-through faces + 1 end")
+            }
+            return OpenSidesProfile(
+                openPerimeterM = perim,
+                openSidesCount = count,
+                dw172Factor = input.hoodType.dw172Factor,
+                vdiPositionFactor = input.hoodType.vdiPositionFactor,
+                ss53Factor = input.hoodType.ss53Factor,
+                astmExposureMultiplier = 1.00,
+                summaryLabel = summary
+            )
+        }
+
+        val m = input.openSidesMethod
+        val (perim, count, summary) = when (m) {
+            HoodOpenSidesMethod.SINGLE_SIDE_OPEN -> Triple(len, 1, "Single-side open (Front only • Rear & both ends walled)")
+            HoodOpenSidesMethod.TWO_SIDES_ADJACENT_CORNER -> Triple(len + dep, 2, "2-sides open (Corner • Rear + 1 end walled)")
+            HoodOpenSidesMethod.BOTH_SIDES_OPEN -> Triple(2.0 * len, 2, "Both-sides open (Front & Rear pass-through • Ends enclosed)")
+            HoodOpenSidesMethod.THREE_SIDES_OPEN -> Triple(len + 2.0 * dep, 3, "3-sides open (Rear wall-backed • Front + both ends open)")
+            HoodOpenSidesMethod.ALL_FOUR_SIDES_OPEN -> Triple(2.0 * (len + dep), 4, "All 4 sides open (Free-standing island)")
+            HoodOpenSidesMethod.AUTO_FROM_HOOD_TYPE -> Triple(len + 2.0 * dep, 3, "3 open sides")
+        }
+        val combinedFactor = (m.airflowFactor * specialBaseModifier).coerceIn(0.82, 1.65)
+        return OpenSidesProfile(
+            openPerimeterM = perim,
+            openSidesCount = count,
+            dw172Factor = combinedFactor,
+            vdiPositionFactor = (combinedFactor * 1.03).coerceIn(0.84, 1.70),
+            ss53Factor = combinedFactor,
+            astmExposureMultiplier = m.airflowFactor,
+            summaryLabel = summary
+        )
+    }
+
     private fun computeDw172(
         input: HoodCalculationInput,
         canopyFaceAreaM2: Double,
         sensibleConvectiveKw: Double,
-        hydraulicDiameterM: Double
+        hydraulicDiameterM: Double,
+        exposureFactor: Double
     ): MethodComputation {
         val plumeTerm = (input.clearanceHeightM + 1.7 * hydraulicDiameterM).pow(5.0 / 3.0)
         val thermalFlowM3h = 180.0 *
             sensibleConvectiveKw.pow(1.0 / 3.0) *
             plumeTerm *
-            input.hoodType.dw172Factor *
+            exposureFactor *
             input.fuelType.dw172ConvectiveBoost
 
         val faceFlowM3h = input.duty.dw172MinFaceVelocityMs *
-            input.hoodType.dw172Factor *
+            exposureFactor *
             canopyFaceAreaM2 *
             3600.0
 
@@ -1779,9 +1951,9 @@ object KitchenHoodCalculator {
 
         val breakdown = buildList {
             add("Convective Load Q_c = ${fmt2(sensibleConvectiveKw)} kW (φ = ${fmt2(input.simultaneityFactor)})")
-            add("Hydraulic Diameter d_h = ${fmt2(hydraulicDiameterM)} m | Clearance H = ${fmt2(input.clearanceHeightM)} m")
-            add("Thermal Plume Extract = ${fmt0(thermalFlowM3h)} m³/h (180 · Q_c^(1/3) · (H + 1.7·d_h)^(5/3) · ${fmt2(input.hoodType.dw172Factor)} · ${fmt2(input.fuelType.dw172ConvectiveBoost)})")
-            add("Face Velocity Floor (${fmt2(input.duty.dw172MinFaceVelocityMs)} m/s × ${fmt2(input.hoodType.dw172Factor)}) = ${fmt0(faceFlowM3h)} m³/h")
+            add("Hydraulic Diameter d_h = ${fmt2(hydraulicDiameterM)} m | Clearance H = ${fmt2(input.clearanceHeightM)} m | Exposure Factor = ${fmt2(exposureFactor)}×")
+            add("Thermal Plume Extract = ${fmt0(thermalFlowM3h)} m³/h (180 · Q_c^(1/3) · (H + 1.7·d_h)^(5/3) · ${fmt2(exposureFactor)} · ${fmt2(input.fuelType.dw172ConvectiveBoost)})")
+            add("Face Velocity Floor (${fmt2(input.duty.dw172MinFaceVelocityMs)} m/s × ${fmt2(exposureFactor)}) = ${fmt0(faceFlowM3h)} m³/h")
             if (dw172AreaExtractM3h > 0.0) {
                 add("DW/172 Table 2 / Special Footprint Extract Cross-Check = ${fmt0(dw172AreaExtractM3h)} m³/h (${specialCount} Special Non-DW172 item${if (specialCount == 1) "" else "s"} in schedule)")
             }
@@ -1790,7 +1962,7 @@ object KitchenHoodCalculator {
         return MethodComputation(governingFlow, governingBasis, breakdown)
     }
 
-    private fun computeAstm(input: HoodCalculationInput): MethodComputation {
+    private fun computeAstm(input: HoodCalculationInput, exposureFactor: Double = 1.0): MethodComputation {
         val lengthFt = input.hoodLengthM * 3.28084
         val baseCfmPerFt = astmLinearCfmPerFt(input.hoodType, input.duty)
         val heightCorrection = if (input.clearanceHeightM > 1.22) {
@@ -1804,7 +1976,7 @@ object KitchenHoodCalculator {
             1.0
         }
 
-        val totalCfm = lengthFt * baseCfmPerFt * heightCorrection * fuelCorrection
+        val totalCfm = lengthFt * baseCfmPerFt * heightCorrection * fuelCorrection * exposureFactor
         val totalM3h = totalCfm * CFM_TO_M3H
 
         val basis = if (heightCorrection > 1.0) {
@@ -1816,8 +1988,8 @@ object KitchenHoodCalculator {
         val breakdown = listOf(
             "Hood Length L = ${fmt2(input.hoodLengthM)} m (${fmt2(lengthFt)} ft)",
             "Base Linear Rate (${input.hoodType.shortLabel}, ${input.duty.shortLabel}) = ${fmt0(baseCfmPerFt)} CFM/ft",
-            "Height Factor (H = ${fmt2(input.clearanceHeightM)} m vs 1.22 m ref) = ${fmt2(heightCorrection)}×",
-            "Exhaust Rate = ${fmt2(lengthFt)} × ${fmt0(baseCfmPerFt)} × ${fmt2(heightCorrection)} × ${fmt2(fuelCorrection)} = ${fmt0(totalCfm)} CFM (${fmt0(totalM3h)} m³/h)"
+            "Height Factor = ${fmt2(heightCorrection)}× | Open-Sides Install Factor = ${fmt2(exposureFactor)}×",
+            "Exhaust Rate = ${fmt2(lengthFt)} × ${fmt0(baseCfmPerFt)} × ${fmt2(heightCorrection)} × ${fmt2(fuelCorrection)} × ${fmt2(exposureFactor)} = ${fmt0(totalCfm)} CFM (${fmt0(totalM3h)} m³/h)"
         )
         return MethodComputation(totalM3h, basis, breakdown)
     }
@@ -1826,17 +1998,18 @@ object KitchenHoodCalculator {
         input: HoodCalculationInput,
         canopyFaceAreaM2: Double,
         sensibleConvectiveKw: Double,
-        hydraulicDiameterM: Double
+        hydraulicDiameterM: Double,
+        exposureFactor: Double
     ): MethodComputation {
         val plumeTerm = (input.clearanceHeightM + 1.7 * hydraulicDiameterM).pow(5.0 / 3.0)
         val vdiThermalM3h = 180.0 *
             sensibleConvectiveKw.pow(1.0 / 3.0) *
             plumeTerm *
-            input.hoodType.vdiPositionFactor *
+            exposureFactor *
             input.fuelType.vdiFuelFactor
 
         val minFaceM3h = input.duty.vdiMinFaceVelocityMs *
-            input.hoodType.vdiPositionFactor *
+            exposureFactor *
             canopyFaceAreaM2 *
             3600.0
 
@@ -1850,7 +2023,7 @@ object KitchenHoodCalculator {
         val breakdown = listOf(
             "Sensible Heat Q_s = ${fmt2(input.effectiveConnectedKw)} kW × ${fmt2(input.duty.defaultConvectiveShare)} × φ(${fmt2(input.simultaneityFactor)}) = ${fmt2(sensibleConvectiveKw)} kW",
             "Hydraulic Diameter d_h = ${fmt2(hydraulicDiameterM)} m | Plume Distance z = ${fmt2(input.clearanceHeightM)} m",
-            "Hood Position Factor a = ${fmt2(input.hoodType.vdiPositionFactor)} | Fuel Factor = ${fmt2(input.fuelType.vdiFuelFactor)}",
+            "Hood Open-Sides / Position Factor a = ${fmt2(exposureFactor)} | Fuel Factor = ${fmt2(input.fuelType.vdiFuelFactor)}",
             "VDI Plume Flow = 180 · Q_s^(1/3) · (z + 1.7·d_h)^(5/3) · a · f = ${fmt0(vdiThermalM3h)} m³/h",
             "Min Face Velocity Check (${fmt2(input.duty.vdiMinFaceVelocityMs)} m/s) = ${fmt0(minFaceM3h)} m³/h → Design = ${fmt0(designM3h)} m³/h"
         )
@@ -1860,11 +2033,12 @@ object KitchenHoodCalculator {
     private fun computeSs53(
         input: HoodCalculationInput,
         canopyFaceAreaM2: Double,
-        openCurtainAreaM2: Double
+        openCurtainAreaM2: Double,
+        exposureFactor: Double
     ): MethodComputation {
         val faceFlowM3h = input.duty.ss53FaceVelocityMs *
             canopyFaceAreaM2 *
-            input.hoodType.ss53Factor *
+            exposureFactor *
             3600.0
 
         val minCurtainVelocity = 0.25
@@ -1879,8 +2053,8 @@ object KitchenHoodCalculator {
 
         val breakdown = listOf(
             "Canopy Face Area A = ${fmt2(input.hoodLengthM)} × ${fmt2(input.hoodDepthM)} = ${fmt2(canopyFaceAreaM2)} m²",
-            "Target Face Velocity (${input.duty.shortLabel}) = ${fmt2(input.duty.ss53FaceVelocityMs)} m/s | Hood Factor = ${fmt2(input.hoodType.ss53Factor)}×",
-            "Face Area Flow = ${fmt2(input.duty.ss53FaceVelocityMs)} × ${fmt2(canopyFaceAreaM2)} × ${fmt2(input.hoodType.ss53Factor)} × 3600 = ${fmt0(faceFlowM3h)} m³/h",
+            "Target Face Velocity (${input.duty.shortLabel}) = ${fmt2(input.duty.ss53FaceVelocityMs)} m/s | Open-Sides Factor = ${fmt2(exposureFactor)}×",
+            "Face Area Flow = ${fmt2(input.duty.ss53FaceVelocityMs)} × ${fmt2(canopyFaceAreaM2)} × ${fmt2(exposureFactor)} × 3600 = ${fmt0(faceFlowM3h)} m³/h",
             "Open Curtain Check (0.25 m/s × ${fmt2(openCurtainAreaM2)} m² × 3600) = ${fmt0(perimeterCheckM3h)} m³/h",
             "Design Extract = ${fmt0(designM3h)} m³/h"
         )
@@ -1889,11 +2063,12 @@ object KitchenHoodCalculator {
 
     private fun computeNfpa96(
         input: HoodCalculationInput,
-        openCurtainAreaM2: Double
+        openCurtainAreaM2: Double,
+        exposureFactor: Double = 1.0
     ): MethodComputation {
         val curtainCaptureM3h = input.duty.nfpaCurtainVelocityMs * openCurtainAreaM2 * 3600.0
         val lengthFt = input.hoodLengthM * 3.28084
-        val linearCfm = lengthFt * astmLinearCfmPerFt(input.hoodType, input.duty)
+        val linearCfm = lengthFt * astmLinearCfmPerFt(input.hoodType, input.duty) * exposureFactor
         val linearM3h = linearCfm * CFM_TO_M3H
 
         val designM3h = max(curtainCaptureM3h, linearM3h)
@@ -1906,7 +2081,7 @@ object KitchenHoodCalculator {
         val breakdown = listOf(
             "Open Curtain Area A_open = P_open × ${fmt2(input.clearanceHeightM)} m = ${fmt2(openCurtainAreaM2)} m²",
             "Curtain Capture Flow (${fmt2(input.duty.nfpaCurtainVelocityMs)} m/s) = ${fmt0(curtainCaptureM3h)} m³/h",
-            "UL/IMC Linear Rate (${fmt2(lengthFt)} ft × ${fmt0(astmLinearCfmPerFt(input.hoodType, input.duty))} CFM/ft) = ${fmt0(linearM3h)} m³/h",
+            "UL/IMC Linear Rate (${fmt2(lengthFt)} ft × ${fmt0(astmLinearCfmPerFt(input.hoodType, input.duty))} CFM/ft × ${fmt2(exposureFactor)}) = ${fmt0(linearM3h)} m³/h",
             "Design Extract = max(${fmt0(curtainCaptureM3h)}, ${fmt0(linearM3h)}) = ${fmt0(designM3h)} m³/h",
             "NFPA 96 §8.2.2 Duct Min Velocity = 2.54 m/s (500 fpm) | Grease Self-Scouring ≥ 7.62 m/s (1500 fpm)"
         )
@@ -2047,6 +2222,7 @@ object KitchenHoodCalculator {
                 DuctVelocityStatus.HIGH_VELOCITY -> notes.add("Duct velocity (${fmt2(ductVelocityMs)} m/s) exceeds 10.5 m/s; consider larger duct cross-section to curb noise.")
             }
         }
+        notes.add("Open-Sides Installation Factor: ${resolveOpenSidesProfile(input).summaryLabel} (${fmt2(resolveOpenSidesProfile(input).dw172Factor)}× position/exposure factor).")
         notes.add("${input.kitchenLayout.label}: supply ${fmt0(input.makeUpAirRatio * 100)}% mechanical make-up air (${input.kitchenLayout.targetNegativePressurePa}).")
         return notes
     }
@@ -2068,8 +2244,9 @@ object KitchenHoodCalculator {
             else -> (hoodDepMm * 0.45).coerceIn(250.0, 550.0)
         }
 
-        val optimumExhVelMs = if (input.hoodType == HoodType.CONDENSATE_HOOD || input.hoodType == HoodType.TYPE_II_HEAT_EXHAUST) 5.5 else 7.0
-        val maxMainExhVelMs = if (input.kitchenLayout == KitchenLayoutType.OPEN_KITCHEN) 8.5 else 10.5
+        val optVel = resolveOptimumVelocities(input)
+        val optimumExhVelMs = optVel.optimumSpigotVelocityMs
+        val maxMainExhVelMs = optVel.maxMainDuctVelocityMs
 
         var exhCount = ceil(input.hoodLengthM / 3.0).toInt().coerceIn(1, 6)
         // If single spigot required area exceeds max plenum depth fit, split into additional spigots
@@ -2099,10 +2276,18 @@ object KitchenHoodCalculator {
             (exhRectH <= maxExhPlenumDepthMm + 50.0) &&
             (exhRectW * exhCount <= hoodLenMm - 100.0)
         val mainExceedsMax = primary.ductVelocityMs > maxMainExhVelMs
+        val activeSpigotVel = if (input.ductShape == DuctShape.CIRCULAR) exhCircVelMs else exhRectVelMs
+        val spigotWithinCode = activeSpigotVel in optVel.codeMinSpigotVelocityMs..optVel.codeMaxSpigotVelocityMs &&
+            activeSpigotVel >= NFPA_MIN_DUCT_VELOCITY_MS
+        val spigotComplianceNote = if (spigotWithinCode) {
+            "PASS: Collar velocity ${fmt2(activeSpigotVel)} m/s sits inside code optimum envelope (${fmt1(optVel.codeMinSpigotVelocityMs)}–${fmt1(optVel.codeMaxSpigotVelocityMs)} m/s; target ${fmt1(optimumExhVelMs)} m/s per ${optVel.codeBasisLabel})."
+        } else {
+            "CHECK: Collar velocity ${fmt2(activeSpigotVel)} m/s is outside optimum range (${fmt1(optVel.codeMinSpigotVelocityMs)}–${fmt1(optVel.codeMaxSpigotVelocityMs)} m/s; target ${fmt1(optimumExhVelMs)} m/s) — adjust spigot count or collar size."
+        }
         val exhNote = buildString {
             append("Cross-checked against ${fmt2(input.hoodLengthM)}m × ${fmt2(input.hoodDepthM)}m hood (max plenum collar depth ~${fmt0(maxExhPlenumDepthMm)} mm): ")
             append("$exhCount × exhaust spigot(s) @ ${fmt0(exhFlowPerSpigotM3h)} m³/h each. ")
-            append("Optimum spigot velocity: ${fmt1(optimumExhVelMs)} m/s; Max main exhaust duct: ${fmt1(maxMainExhVelMs)} m/s")
+            append("Code optimum spigot exhaust velocity: ${fmt1(optimumExhVelMs)} m/s (${fmt1(optVel.codeMinSpigotVelocityMs)}–${fmt1(optVel.codeMaxSpigotVelocityMs)} m/s); Max main exhaust duct: ${fmt1(maxMainExhVelMs)} m/s")
             if (mainExceedsMax) {
                 append(" (ALERT: current main duct ${fmt2(primary.ductVelocityMs)} m/s exceeds max suggestion!).")
             } else {
@@ -2183,7 +2368,11 @@ object KitchenHoodCalculator {
             optimumSupplySpigotVelocityMs = optimumSupVelMs,
             maxMainSupplyDuctVelocityMs = maxMainSupVelMs,
             supplyHoodDimensionFitOk = supFitOk,
-            supplyCrossCheckNote = supNote
+            supplyCrossCheckNote = supNote,
+            codeMinSpigotVelocityMs = optVel.codeMinSpigotVelocityMs,
+            codeMaxSpigotVelocityMs = optVel.codeMaxSpigotVelocityMs,
+            optimumSpigotCodeBasis = optVel.codeBasisLabel,
+            spigotVelocityComplianceNote = spigotComplianceNote
         )
     }
 
@@ -2565,6 +2754,7 @@ object KitchenHoodCalculator {
             "5. Spigot & Plenum Connection: Connect ${spigots.exhaustSpigotCount}× exhaust spigot(s) (Ø${spigots.exhaustCircularDiameterMm} mm / ${spigots.exhaustRectWidthMm}×${spigots.exhaustRectHeightMm} mm)${if (supply.supplyThroughHood) " and ${spigots.supplySpigotCount}× hood supply spigot(s) (Ø${spigots.supplyCircularDiameterMm} mm)" else ""} inside the ceiling void above RCP before elbow transitions."
         )
 
+        val openSidesProfile = resolveOpenSidesProfile(input)
         return HoodInstallationGeometry(
             applianceWorkingHeightM = hobHeightM,
             clearanceHeightM = input.clearanceHeightM,
@@ -2576,6 +2766,10 @@ object KitchenHoodCalculator {
             infillSkirtHeightMm = infillMm,
             recessedIntoPlenumMm = recessedMm,
             rcpIntersectionType = intersectionType,
+            openSidesMethod = input.openSidesMethod,
+            openSidesCount = openSidesProfile.openSidesCount,
+            openSidesFactor = openSidesProfile.dw172Factor,
+            openSidesSummary = openSidesProfile.summaryLabel,
             methodOfInstallationTitle = methodTitle,
             rcpIntersectionDetail = rcpDetail,
             installationSteps = steps

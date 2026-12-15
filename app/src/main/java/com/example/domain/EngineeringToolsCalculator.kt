@@ -1,8 +1,9 @@
 package com.example.domain
 
-import kotlin.math.ceil
-import kotlin.math.max
 import kotlin.math.PI
+import kotlin.math.ceil
+import kotlin.math.log10
+import kotlin.math.max
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
@@ -20,19 +21,28 @@ object EngineeringToolsCalculator {
         ductSizerConfig: DuctSizerConfig = DuctSizerConfig(),
         spigotCalcConfig: SpigotCalculatorConfig = SpigotCalculatorConfig(),
         hangingLoadConfig: HangingLoadConfig = HangingLoadConfig(),
-        multiKitchenConfig: MultiKitchenProjectConfig = MultiKitchenProjectConfig()
+        pressureDropConfig: PressureDropConfig = PressureDropConfig(),
+        multiKitchenConfig: MultiKitchenProjectConfig = MultiKitchenProjectConfig(),
+        userInterventionNotes: List<UserInterventionNote> = emptyList()
     ): FullCalculationBundle {
         val filterRes = calculateGreaseFilter(baseBundle, greaseFilterConfig)
         val bundleWithFilter = baseBundle.copy(greaseFilterResult = filterRes)
         val ductRes = calculateDuctSizer(bundleWithFilter, ductSizerConfig)
         val spigotRes = calculateSpigotSizer(bundleWithFilter, spigotCalcConfig)
         val seismicRes = calculateSeismicHangingLoad(bundleWithFilter, hangingLoadConfig)
-        val multiRes = calculateMultiKitchenSuite(multiKitchenConfig)
-        return bundleWithFilter.copy(
+        val bundleWithTools = bundleWithFilter.copy(
             ductSizerResult = ductRes,
             spigotCalcResult = spigotRes,
-            seismicHangingResult = seismicRes,
-            multiKitchenResult = multiRes
+            seismicHangingResult = seismicRes
+        )
+        val pressureDropRes = calculatePressureDrop(bundleWithTools, pressureDropConfig)
+        val multiRes = calculateMultiKitchenSuite(multiKitchenConfig)
+        val thermalCfd = calculateThermalPlumeCfd(bundleWithTools)
+        return bundleWithTools.copy(
+            pressureDropResult = pressureDropRes,
+            multiKitchenResult = multiRes,
+            thermalPlumeCfd = thermalCfd,
+            userInterventionNotes = userInterventionNotes
         )
     }
 
@@ -129,43 +139,142 @@ object EngineeringToolsCalculator {
         )
     }
 
+    fun resolveCodeDuctVelocityLimits(input: HoodCalculationInput): Triple<Double, Double, Boolean> {
+        val isGrease = input.hoodType !in listOf(HoodType.CONDENSATE_HOOD, HoodType.TYPE_II_HEAT_EXHAUST)
+        val optVel = KitchenHoodCalculator.resolveOptimumVelocities(input)
+        val isSolid = KitchenHoodCalculator.isSolidFuelActive(input) || input.hoodType == HoodType.WATER_MIST_WASH_HOOD
+        val codeMin = when {
+            !isGrease -> 4.0
+            isSolid -> max(6.5, input.selectedCountry.minDuctVelocityMs)
+            else -> max(5.5, input.selectedCountry.minDuctVelocityMs)
+        }
+        val codeMax = max(12.0, optVel.maxMainDuctVelocityMs)
+        return Triple(codeMin, codeMax, isGrease)
+    }
+
     fun calculateDuctSizer(
         bundle: FullCalculationBundle,
         config: DuctSizerConfig
     ): DuctSizerCalculationResult {
+        val eff = bundle.effectiveInput
+        val optVel = KitchenHoodCalculator.resolveOptimumVelocities(eff)
+        val (codeMinVel, codeMaxVel, isGrease) = resolveCodeDuctVelocityLimits(eff)
+
         val flowM3h = if (config.useActiveHoodFlow) {
             bundle.primaryResult.flowM3PerHour
         } else {
             config.customAirflowM3h.coerceIn(200.0, 200000.0)
         }
         val flowCfm = flowM3h / 1.6990108
-        val flowM3s = flowM3h / 3600.0
-        val targetV = config.targetVelocityMs.coerceIn(2.54, 15.0)
-        val reqArea = flowM3s / targetV
+        val flowLs = flowM3h / 3.6
+        val flowM3s = (flowM3h / 3600.0).coerceAtLeast(0.02)
 
-        val rawDiaMm = sqrt((4.0 * reqArea) / PI) * 1000.0
-        val circularDiaMm = standardCircularDiametersMm.firstOrNull { it >= rawDiaMm }
-            ?: (((rawDiaMm / 50.0).let { ceil(it) } * 50.0).toInt().coerceAtLeast(150))
-        val circularArea = PI * (circularDiaMm / 2000.0).pow(2)
-        val circularVel = flowM3s / circularArea
+        var circularDiaMm: Int
+        var circularVel: Double
+        var rectW: Int
+        var rectH: Int
+        var rectVel: Double
+        val targetV: Double
+        var clampedToMin = false
 
-        val maxH = config.maxRectHeightMm.coerceIn(150, 1200)
-        var rectH = ((maxH / 50.0).roundToInt() * 50).coerceIn(150, 1200)
-        var rectW = (ceil((reqArea / (rectH / 1000.0)) * 1000.0 / 50.0) * 50).toInt().coerceAtLeast(200)
-        // Enforce aspect ratio <= 3.5 where height can grow
-        while (rectW.toDouble() / rectH.toDouble() > 3.5 && rectH < 1200) {
-            rectH += 50
-            rectW = (ceil((reqArea / (rectH / 1000.0)) * 1000.0 / 50.0) * 50).toInt().coerceAtLeast(200)
+        if (config.sizingDriver == DuctSizingDriver.BY_DIMENSIONS) {
+            val requestedCirDia = config.manualCircularDiaMm.coerceIn(150, 2000)
+            val cirIdx = standardCircularDiametersMm.indexOfLast { it <= requestedCirDia }.let { if (it < 0) 0 else it }
+            var activeCirIdx = cirIdx
+            var cirD = standardCircularDiametersMm.getOrElse(activeCirIdx) { requestedCirDia }
+            var cVel = flowM3s / (PI * (cirD / 2000.0).pow(2))
+            if (cVel < codeMinVel) {
+                clampedToMin = true
+                while (cVel < codeMinVel && activeCirIdx > 0) {
+                    activeCirIdx--
+                    cirD = standardCircularDiametersMm[activeCirIdx]
+                    cVel = flowM3s / (PI * (cirD / 2000.0).pow(2))
+                }
+                if (cVel < codeMinVel) {
+                    // Smaller than 150mm not standard; clamp to 150mm min
+                    cirD = 150
+                    cVel = flowM3s / (PI * (cirD / 2000.0).pow(2))
+                }
+            }
+            circularDiaMm = cirD
+            circularVel = cVel
+
+            var rW = ((config.manualRectWidthMm.coerceIn(150, 2400) / 50.0).roundToInt() * 50).coerceAtLeast(150)
+            var rH = ((config.manualRectHeightMm.coerceIn(150, 1400) / 50.0).roundToInt() * 50).coerceAtLeast(150)
+            if (rW < rH) {
+                val t = rW; rW = rH; rH = t
+            }
+            var rVel = flowM3s / ((rW / 1000.0) * (rH / 1000.0))
+            if (rVel < codeMinVel) {
+                clampedToMin = true
+                // Reduce width/height in 50mm increments so actual velocity meets grease code min
+                while (rVel < codeMinVel && (rW > 200 || rH > 150)) {
+                    if (rW - 50 >= rH && rW > 200) {
+                        rW -= 50
+                    } else if (rH > 150) {
+                        rH -= 50
+                    } else if (rW > 150) {
+                        rW -= 50
+                    } else break
+                    rVel = flowM3s / ((rW / 1000.0) * (rH / 1000.0))
+                }
+            }
+            rectW = rW
+            rectH = rH
+            rectVel = rVel
+            targetV = (if (config.preferredShape == DuctShape.CIRCULAR) circularVel else rectVel)
+                .coerceIn(codeMinVel, 20.0)
+        } else {
+            if (config.targetVelocityMs < codeMinVel - 0.01) {
+                clampedToMin = true
+            }
+            targetV = config.targetVelocityMs.coerceIn(codeMinVel, codeMaxVel)
+            val reqArea = flowM3s / targetV
+
+            val rawDiaMm = sqrt((4.0 * reqArea) / PI) * 1000.0
+            var cirIdx = standardCircularDiametersMm.indexOfFirst { it >= rawDiaMm }
+            var cDia = if (cirIdx >= 0) {
+                standardCircularDiametersMm[cirIdx]
+            } else {
+                (((rawDiaMm / 50.0).let { ceil(it) } * 50.0).toInt().coerceAtLeast(150))
+            }
+            var cVel = flowM3s / (PI * (cDia / 2000.0).pow(2))
+            // Keep discrete standard circular diameter above codeMinVel if smaller standard fits under codeMaxVel
+            if (cVel < codeMinVel && cirIdx > 0) {
+                val smallerDia = standardCircularDiametersMm[cirIdx - 1]
+                val smallerVel = flowM3s / (PI * (smallerDia / 2000.0).pow(2))
+                if (smallerVel <= codeMaxVel) {
+                    cDia = smallerDia
+                    cVel = smallerVel
+                }
+            }
+            circularDiaMm = cDia
+            circularVel = cVel
+
+            val maxH = config.maxRectHeightMm.coerceIn(150, 1200)
+            var rH = ((maxH / 50.0).roundToInt() * 50).coerceIn(150, 1200)
+            var rW = (ceil((reqArea / (rH / 1000.0)) * 1000.0 / 50.0) * 50).toInt().coerceAtLeast(200)
+            while (rW.toDouble() / rH.toDouble() > 3.5 && rH < 1200) {
+                rH += 50
+                rW = (ceil((reqArea / (rH / 1000.0)) * 1000.0 / 50.0) * 50).toInt().coerceAtLeast(200)
+            }
+            if (rW < rH) {
+                val swap = rW; rW = rH; rH = swap
+            }
+            var rVel = flowM3s / ((rW / 1000.0) * (rH / 1000.0))
+            if (rVel < codeMinVel && rW > 200) {
+                val stepDownVel = flowM3s / (((rW - 50) / 1000.0) * (rH / 1000.0))
+                if (stepDownVel <= codeMaxVel) {
+                    rW -= 50
+                    rVel = stepDownVel
+                }
+            }
+            rectW = rW
+            rectH = rH
+            rectVel = rVel
         }
-        if (rectW < rectH) {
-            val swap = rectW
-            rectW = rectH
-            rectH = swap
-        }
-        val rectArea = (rectW / 1000.0) * (rectH / 1000.0)
-        val rectVel = flowM3s / rectArea
+
         val aspectRatio = rectW.toDouble() / rectH.toDouble()
-
         // Huebscher equivalent circular diameter (mm)
         val deMm = (1.30 * ((rectW.toDouble() * rectH.toDouble()).pow(0.625)) /
             ((rectW + rectH).toDouble().pow(0.25))).roundToInt()
@@ -177,7 +286,7 @@ object EngineeringToolsCalculator {
             deMm / 1000.0
         }
 
-        // Standard galvanized/SS duct Darcy friction approximation (f ≈ 0.020, ρ ≈ 1.15 kg/m³ at warm exhaust)
+        // Standard galvanized/SS duct Darcy friction approximation (f ≈ 0.021, ρ ≈ 1.15 kg/m³ at warm exhaust)
         val density = 1.15
         val frictionFactor = 0.021
         val paPerM = frictionFactor * (1.0 / activeDiaM.coerceAtLeast(0.1)) * (0.5 * density * activeVel * activeVel)
@@ -191,10 +300,9 @@ object EngineeringToolsCalculator {
             else -> DuctVelocityStatus.OPTIMAL
         }
 
-        val isCondensate = bundle.effectiveInput.hoodType == HoodType.CONDENSATE_HOOD ||
-            bundle.effectiveInput.hoodType == HoodType.TYPE_II_HEAT_EXHAUST
+        val isCondensate = !isGrease
         val gaugeSpec = when {
-            bundle.effectiveInput.hoodType == HoodType.VENTLESS_RECIRCULATING ->
+            eff.hoodType == HoodType.VENTLESS_RECIRCULATING ->
                 "Ventless Self-Contained Unit (UL 710B): Zero exterior grease duct riser; integral multi-stage HEPA/Carbon blower exhausts treated air to kitchen/plenum."
             isCondensate ->
                 "Type II Condensate / Heat Exhaust: ≥ 0.9 mm (20 ga) Stainless Steel 304/316L w/ soldered/sealed seams sloped to drain."
@@ -202,16 +310,39 @@ object EngineeringToolsCalculator {
                 "Type I Grease Duct (NFPA 96 / DW172): ≥ 1.6 mm (16 ga) Black Carbon Steel or ≥ 1.2 mm (18 ga) SS 304/316 continuous liquid-tight welded."
         }
 
-        val notes = listOf(
-            "Huebscher Equivalent Diameter De = $deMm mm • Aspect Ratio = ${String.format("%.2f", aspectRatio)}:1 (${if (aspectRatio <= 4.0) "SMACNA/DW172 Compliant ≤ 4:1" else "Exceeds 4:1 limit"}).",
-            "Static Friction Loss ≈ ${String.format("%.2f", paPerM)} Pa/m → ${totalLossPa} Pa total for ${config.straightDuctRunM.toInt()} m run + ${config.equivalentFittingsCount} bends.",
-            "Install bolted liquid-tight grease cleanouts every ≤ 3.0–3.6 m and at every change of direction (NFPA 96 §7.4 / BESA TR/19)."
-        )
+        val deltaFromOpt = kotlin.math.abs(activeVel - optVel.optimumMainDuctVelocityMs)
+        val complianceNote = when {
+            clampedToMin ->
+                "CODE FLOOR ENFORCED (≥ ${String.format("%.1f", codeMinVel)} m/s): Sub-minimum grease velocity rejected per ASHRAE 154 / DW/172 / NFPA 96; duct auto-adjusted to keep ${String.format("%.2f", activeVel)} m/s."
+            activeVel < 2.54 ->
+                "FAIL (NFPA 96 §8.2.2): Below 2.54 m/s (500 fpm) minimum transport limit."
+            activeVel < 6.0 && isGrease ->
+                "LOW TRANSPORT (${String.format("%.2f", activeVel)} m/s): Above ${String.format("%.1f", codeMinVel)} m/s absolute floor, but below 6.0 m/s self-scouring grease transport; optimum is ${String.format("%.1f", optVel.optimumMainDuctVelocityMs)} m/s."
+            activeVel > optVel.maxMainDuctVelocityMs ->
+                "HIGH VELOCITY (${String.format("%.2f", activeVel)} m/s): Exceeds ${String.format("%.1f", optVel.maxMainDuctVelocityMs)} m/s limit; high noise & static ΔP."
+            deltaFromOpt <= 0.85 ->
+                "OPTIMAL (${String.format("%.2f", activeVel)} m/s): Aligned with ${String.format("%.1f", optVel.optimumMainDuctVelocityMs)} m/s target (${optVel.codeBasisLabel})."
+            else ->
+                "COMPLIANT (${String.format("%.2f", activeVel)} m/s): Inside allowable ${String.format("%.1f", codeMinVel)}–${String.format("%.1f", optVel.maxMainDuctVelocityMs)} m/s code envelope (optimum ${String.format("%.1f", optVel.optimumMainDuctVelocityMs)} m/s)."
+        }
+
+        val notes = buildList {
+            if (clampedToMin) {
+                add("CODE GUARD ACTIVE: User input fell below ${String.format("%.1f", codeMinVel)} m/s minimum grease extraction velocity and was automatically bounded to preserve grease transport per NFPA 96 / DW/172 / ASHRAE 154.")
+            }
+            add("Sizing Driver: ${config.sizingDriver.label} | Code Min Floor = ${String.format("%.1f", codeMinVel)} m/s (Grease Service = ${if (isGrease) "Type I Grease" else "Type II Steam/Heat"}). ")
+            add("Huebscher Equivalent Diameter De = $deMm mm • Aspect Ratio = ${String.format("%.2f", aspectRatio)}:1 (${if (aspectRatio <= 4.0) "SMACNA/DW172 Compliant ≤ 4:1" else "Exceeds 4:1 limit"}).")
+            add("Static Friction Loss ≈ ${String.format("%.2f", paPerM)} Pa/m → ${totalLossPa} Pa total for ${config.straightDuctRunM.toInt()} m run + ${config.equivalentFittingsCount} bends.")
+            add("Install bolted liquid-tight grease cleanouts every ≤ 3.0–3.6 m and at every change of direction (NFPA 96 §7.4 / BESA TR/19).")
+        }
 
         return DuctSizerCalculationResult(
             designFlowM3h = flowM3h,
             designFlowCfm = flowCfm,
+            designFlowLs = flowLs,
             targetVelocityMs = targetV,
+            optimumCodeVelocityMs = optVel.optimumMainDuctVelocityMs,
+            codeVelocityRangeLabel = optVel.codeBasisLabel,
             recommendedCircularDiameterMm = circularDiaMm,
             circularVelocityMs = circularVel,
             recommendedRectWidthMm = rectW,
@@ -224,7 +355,13 @@ object EngineeringToolsCalculator {
             estimatedTotalRunLossPa = totalLossPa,
             recommendedSheetGauge = gaugeSpec,
             velocityStatus = velocityStatus,
-            notes = notes
+            velocityComplianceNote = complianceNote,
+            notes = notes,
+            sizingDriver = config.sizingDriver,
+            codeMinVelocityMs = codeMinVel,
+            codeMaxVelocityMs = codeMaxVel,
+            isGreaseService = isGrease,
+            velocityClampedToCodeMin = clampedToMin
         )
     }
 
@@ -232,11 +369,14 @@ object EngineeringToolsCalculator {
         bundle: FullCalculationBundle,
         config: SpigotCalculatorConfig
     ): SpigotCalculatorResult {
+        val optVel = KitchenHoodCalculator.resolveOptimumVelocities(bundle.effectiveInput)
         val flowM3h = if (config.useActiveHoodFlow) {
             bundle.primaryResult.flowM3PerHour
         } else {
             config.customAirflowM3h.coerceIn(200.0, 150000.0)
         }
+        val flowCfm = flowM3h / 1.6990108
+        val flowLs = flowM3h / 3.6
         val autoCount = ceil(bundle.effectiveInput.hoodLengthM / 2.2).toInt().coerceIn(1, 6)
         val count = if (config.manualSpigotCount > 0) {
             config.manualSpigotCount.coerceIn(1, 10)
@@ -244,14 +384,28 @@ object EngineeringToolsCalculator {
             autoCount
         }
         val perSpigotM3h = flowM3h / count
-        val perSpigotM3s = perSpigotM3h / 3600.0
-        val targetV = config.targetSpigotVelocityMs.coerceIn(3.5, 11.0)
+        val perSpigotM3s = (perSpigotM3h / 3600.0).coerceAtLeast(0.01)
+        val minSpigotV = optVel.codeMinSpigotVelocityMs
+        val maxSpigotV = optVel.codeMaxSpigotVelocityMs.coerceAtLeast(11.0)
+        val targetV = config.targetSpigotVelocityMs.coerceIn(minSpigotV, maxSpigotV)
         val reqArea = perSpigotM3s / targetV
 
         val rawDiaMm = sqrt((4.0 * reqArea) / PI) * 1000.0
-        val diaMm = standardCircularDiametersMm.firstOrNull { it >= rawDiaMm }
-            ?: (((rawDiaMm / 50.0).let { ceil(it) } * 50.0).toInt().coerceAtLeast(150))
-        val circVel = perSpigotM3s / (PI * (diaMm / 2000.0).pow(2))
+        val cirIdx = standardCircularDiametersMm.indexOfFirst { it >= rawDiaMm }
+        var diaMm = if (cirIdx >= 0) {
+            standardCircularDiametersMm[cirIdx]
+        } else {
+            (((rawDiaMm / 50.0).let { ceil(it) } * 50.0).toInt().coerceAtLeast(150))
+        }
+        var circVel = perSpigotM3s / (PI * (diaMm / 2000.0).pow(2))
+        if (circVel < minSpigotV && cirIdx > 0) {
+            val smallerDia = standardCircularDiametersMm[cirIdx - 1]
+            val smallerVel = perSpigotM3s / (PI * (smallerDia / 2000.0).pow(2))
+            if (smallerVel <= maxSpigotV) {
+                diaMm = smallerDia
+                circVel = smallerVel
+            }
+        }
 
         val rectH = ((bundle.effectiveInput.hoodDepthM * 1000.0 * 0.25) / 50.0).roundToInt() * 50
         val boundedH = rectH.coerceIn(200, 350)
@@ -261,10 +415,20 @@ object EngineeringToolsCalculator {
         // Spigot collar dynamic entry loss (K_entry ≈ 0.50 * 0.5 * rho * v^2)
         val collarLossPa = (0.50 * 0.5 * 1.15 * circVel * circVel).roundToInt().coerceAtLeast(8)
 
+        val withinCode = circVel in optVel.codeMinSpigotVelocityMs..optVel.codeMaxSpigotVelocityMs &&
+            circVel >= 2.54
+        val velNote = if (withinCode) {
+            "OPTIMAL: Spigot velocity ${String.format("%.2f", circVel)} m/s is within code envelope (${String.format("%.1f", optVel.codeMinSpigotVelocityMs)}–${String.format("%.1f", optVel.codeMaxSpigotVelocityMs)} m/s; code optimum ${String.format("%.1f", optVel.optimumSpigotVelocityMs)} m/s)."
+        } else {
+            "CODE GUARD / ENVELOPE: ${String.format("%.2f", circVel)} m/s vs permissible ${String.format("%.1f", optVel.codeMinSpigotVelocityMs)}–${String.format("%.1f", optVel.codeMaxSpigotVelocityMs)} m/s (target ${String.format("%.1f", optVel.optimumSpigotVelocityMs)} m/s)."
+        }
+
         val note = "Size ${count} × collar(s) evenly spaced along hood top plenum at ≥ 300 mm clearance from canopy ends; provide 25 mm outward flange or 150 mm welded collar per UL 710 / DW172."
 
         return SpigotCalculatorResult(
             designFlowM3h = flowM3h,
+            designFlowCfm = flowCfm,
+            designFlowLs = flowLs,
             spigotCount = count,
             flowPerSpigotM3h = perSpigotM3h,
             circularDiameterMm = diaMm,
@@ -273,7 +437,348 @@ object EngineeringToolsCalculator {
             rectHeightMm = boundedH,
             rectVelocityMs = rectVel,
             collarPressureDropPa = collarLossPa,
+            optimumSpigotVelocityMs = optVel.optimumSpigotVelocityMs,
+            codeMinSpigotVelocityMs = optVel.codeMinSpigotVelocityMs,
+            codeMaxSpigotVelocityMs = optVel.codeMaxSpigotVelocityMs,
+            optimumCodeBasisLabel = optVel.codeBasisLabel,
+            velocityWithinCodeEnvelope = withinCode,
+            velocityStatusNote = velNote,
             collarSpecNote = note
+        )
+    }
+
+    fun calculateThermalPlumeCfd(bundle: FullCalculationBundle): ThermalPlumeCfdResult {
+        val eff = bundle.effectiveInput
+        val primary = bundle.primaryResult
+        val clearanceH = eff.clearanceHeightM.coerceIn(0.45, 3.2)
+        val ambientTempC = 24.0
+        val canopyAreaM2 = primary.canopyFaceAreaM2.coerceAtLeast(0.5)
+        val faceVelMs = primary.faceVelocityMs
+
+        val sourceItems: List<KitchenAppliance> = if (eff.useApplianceSchedule && eff.appliances.isNotEmpty()) {
+            eff.appliances
+        } else {
+            listOf(
+                KitchenAppliance(
+                    name = "Composite Cooking Block (${eff.duty.label})",
+                    powerKw = eff.effectiveConnectedKw,
+                    lengthMm = (eff.hoodLengthM * 800.0).coerceAtLeast(600.0),
+                    depthMm = (eff.hoodDepthM * 750.0).coerceAtLeast(600.0),
+                    quantity = 1,
+                    duty = eff.duty,
+                    category = Dw172EquipmentCategory.RANGES_FRYERS,
+                    fuelType = eff.fuelType
+                )
+            )
+        }
+
+        val totalItemLengthMm = sourceItems.sumOf { (it.lengthMm * it.quantity).coerceAtLeast(300.0) }.coerceAtLeast(1.0)
+        var cursorFraction = 0.0f
+        val zones = sourceItems.mapIndexed { idx, app ->
+            val lenMm = (app.lengthMm * app.quantity).coerceAtLeast(300.0)
+            val wFraction = (lenMm / totalItemLengthMm).toFloat().coerceIn(0.08f, 1.0f)
+            val startFrac = cursorFraction.coerceIn(0f, 0.96f)
+            val adjWidth = if (idx == sourceItems.lastIndex) (1.0f - startFrac).coerceAtLeast(0.06f) else wFraction
+            cursorFraction = (startFrac + adjWidth).coerceAtMost(1.0f)
+
+            val itemKw = (app.powerKw * app.quantity * eff.simultaneityFactor).coerceAtLeast(0.8)
+            val convectiveShare = app.duty.defaultConvectiveShare * app.fuelType.dw172ConvectiveBoost
+            val qcKw = (itemKw * convectiveShare).coerceAtLeast(0.3)
+
+            // VDI 2052 / Heskestad buoyant plume centerline velocity at canopy entry height z = clearanceH
+            val zEff = (clearanceH + 0.15).coerceAtLeast(0.5)
+            val rawPlumeVel = 0.195 * qcKw.pow(1.0 / 3.0) * (zEff.pow(-1.0 / 3.0)) *
+                (0.92 + 0.12 * app.airflowCoefficient)
+            val plumeVel = rawPlumeVel.coerceIn(0.18, 2.25)
+
+            // Centerline plume ΔT (K) scaling: ΔT ≈ 25 * Q_c^(2/3) * z^(-5/3), capped for realistic hood capture plane
+            val deltaT = (16.5 * qcKw.pow(2.0 / 3.0) * zEff.pow(-5.0 / 3.0)).coerceIn(4.0, 92.0)
+            val peakTemp = ambientTempC + deltaT
+            val footprintM2 = ((app.lengthMm / 1000.0) * app.quantity * (app.depthMm / 1000.0)).coerceAtLeast(0.25)
+            val flux = itemKw / footprintM2
+
+            AppliancePlumeZone(
+                applianceId = app.id,
+                applianceName = if (app.quantity > 1) "${app.quantity}× ${app.name}" else app.name,
+                fuelLabel = app.fuelType.label,
+                duty = app.duty,
+                startXFraction = startFrac,
+                widthFraction = adjWidth,
+                powerKw = itemKw,
+                convectiveKw = qcKw,
+                peakPlumeTempC = peakTemp,
+                centerlineVelocityMs = plumeVel,
+                heatFluxKwM2 = flux
+            )
+        }
+
+        val maxVel = zones.maxOfOrNull { it.centerlineVelocityMs } ?: 0.55
+        val minVel = zones.minOfOrNull { it.centerlineVelocityMs } ?: 0.30
+        val maxTemp = zones.maxOfOrNull { it.peakPlumeTempC } ?: 42.0
+        val minTemp = zones.minOfOrNull { it.peakPlumeTempC } ?: 30.0
+        val totalQc = zones.sumOf { it.convectiveKw }
+
+        val minCodeFace = eff.selectedCountry.minFaceVelocityMs.coerceAtLeast(0.25)
+        val openSidesCount = bundle.installationGeometry.openSidesCount
+        val openSidesFactor = bundle.installationGeometry.openSidesFactor
+        val openSidesSummary = bundle.installationGeometry.openSidesSummary
+        val openSideDraftPenalty = when {
+            openSidesCount >= 4 -> 2.5
+            eff.openSidesMethod == HoodOpenSidesMethod.BOTH_SIDES_OPEN -> 2.0
+            openSidesCount == 1 -> -1.5
+            else -> 0.0
+        }
+        val balanceOk = if (eff.kitchenLayout == KitchenLayoutType.OPEN_KITCHEN) {
+            bundle.supplyAirResult.isBohNegativePressure15Compliant
+        } else true
+        val faceMargin = (faceVelMs / minCodeFace).coerceIn(0.5, 1.8)
+        val rawEff = (82.0 + (faceMargin - 0.8) * 20.0 - (if (!balanceOk) 6.0 else 0.0) - openSideDraftPenalty)
+            .roundToInt()
+            .coerceIn(76, 99)
+        val safe = faceVelMs >= minCodeFace && rawEff >= 90
+
+        val spillageLabel = when {
+            faceVelMs < minCodeFace -> "SPILLAGE RISK — Face Velocity Below ${String.format("%.2f", minCodeFace)} m/s"
+            !balanceOk -> "PERIMETER SMELL RISK — Rebalance Open-Kitchen Negative Pressure"
+            maxVel > faceVelMs * 2.8 -> "CONTAINED (Peak Plume ${String.format("%.2f", maxVel)} m/s — Verify Overhang ≥ ${(eff.overhangM * 1000).toInt()} mm)"
+            else -> "CONTAINED — Full Thermal Plume Capture"
+        }
+
+        val summaryNotes = listOf(
+            "Mini-CFD Convective Plume Model: ΣQ_c = ${String.format("%.1f", totalQc)} kW across ${zones.size} zone(s) over ${String.format("%.2f", canopyAreaM2)} m² canopy face (H = ${String.format("%.2f", clearanceH)} m).",
+            "Hood Exposure Configuration: $openSidesSummary (${String.format("%.2f", openSidesFactor)}× factor, $openSidesCount open side(s), P_open = ${String.format("%.2f", primary.openPerimeterM)} m).",
+            "Plume Velocity Envelope across Hood: Min ${String.format("%.2f", minVel)} m/s → Max ${String.format("%.2f", maxVel)} m/s (Hood Mean Face Vel = ${String.format("%.2f", faceVelMs)} m/s).",
+            "Plume Temperature Envelope at Canopy Entry: Min ${String.format("%.1f", minTemp)} °C → Peak ${String.format("%.1f", maxTemp)} °C | Est. Capture Efficiency = $rawEff% ($spillageLabel)."
+        )
+
+        return ThermalPlumeCfdResult(
+            zones = zones,
+            maxPlumeVelocityMs = maxVel,
+            minPlumeVelocityMs = minVel,
+            maxPlumeTempC = maxTemp,
+            minPlumeTempC = minTemp,
+            totalConvectiveLoadKw = totalQc,
+            hoodFaceVelocityMs = faceVelMs,
+            captureEfficiencyPct = rawEff,
+            spillageRiskLabel = spillageLabel,
+            isSpillageSafe = safe,
+            openSidesExposureLabel = openSidesSummary,
+            openSidesFactor = openSidesFactor,
+            openSidesCount = openSidesCount,
+            cfdSummaryNotes = summaryNotes
+        )
+    }
+
+    fun calculatePressureDrop(
+        bundle: FullCalculationBundle,
+        config: PressureDropConfig
+    ): PressureDropResult {
+        val eff = bundle.effectiveInput
+        val flowM3h = if (config.useActiveHoodAndDuct) {
+            bundle.ductSizerResult?.designFlowM3h ?: bundle.primaryResult.flowM3PerHour
+        } else {
+            config.customFlowM3h.coerceIn(200.0, 200000.0)
+        }
+        val flowCfm = flowM3h / 1.6990108
+        val flowLs = flowM3h / 3.6
+        val flowM3s = flowM3h / 3600.0
+
+        // Pull active sized duct or active hood duct dimensions
+        val sizedDuct = bundle.ductSizerResult
+        val isCircular = eff.ductShape == DuctShape.CIRCULAR
+        val ductSpecLabel: String
+        val areaM2: Double
+        val dhM: Double
+
+        if (config.useActiveHoodAndDuct && sizedDuct != null) {
+            if (isCircular) {
+                val diaMm = sizedDuct.recommendedCircularDiameterMm
+                ductSpecLabel = "Ø $diaMm mm Circular (${config.ductMaterial.shortLabel})"
+                areaM2 = PI * ((diaMm / 1000.0) / 2.0).pow(2)
+                dhM = diaMm / 1000.0
+            } else {
+                val w = sizedDuct.recommendedRectWidthMm
+                val h = sizedDuct.recommendedRectHeightMm
+                ductSpecLabel = "$w × $h mm Rectangular (De ${sizedDuct.equivalentDiameterMm} mm, ${config.ductMaterial.shortLabel})"
+                areaM2 = (w / 1000.0) * (h / 1000.0)
+                dhM = (sizedDuct.equivalentDiameterMm / 1000.0).coerceAtLeast(0.12)
+            }
+        } else if (isCircular) {
+            val diaMm = eff.ductDiameterMm.roundToInt()
+            ductSpecLabel = "Ø $diaMm mm Circular (${config.ductMaterial.shortLabel})"
+            areaM2 = PI * ((diaMm / 1000.0) / 2.0).pow(2)
+            dhM = (diaMm / 1000.0).coerceAtLeast(0.12)
+        } else {
+            val w = eff.ductWidthMm.roundToInt()
+            val h = eff.ductHeightMm.roundToInt()
+            val deMm = (1.30 * ((w.toDouble() * h.toDouble()).pow(0.625)) / ((w + h).toDouble().pow(0.25))).roundToInt()
+            ductSpecLabel = "$w × $h mm Rectangular (De $deMm mm, ${config.ductMaterial.shortLabel})"
+            areaM2 = (w / 1000.0) * (h / 1000.0)
+            dhM = (deMm / 1000.0).coerceAtLeast(0.12)
+        }
+
+        val velocityMs = (flowM3s / areaM2.coerceAtLeast(0.01))
+        val tempK = (config.exhaustGasTempC.coerceIn(15, 180) + 273.15)
+        val densityKgM3 = 101325.0 / (287.05 * tempK)
+        val kinematicViscosity = 1.51e-5 * (tempK / 293.15).pow(1.7)
+        val reynolds = ((velocityMs * dhM) / kinematicViscosity).coerceAtLeast(2500.0)
+        val relRoughness = (config.ductMaterial.roughnessMm / 1000.0) / dhM
+
+        // Haaland explicit approximation of Colebrook-White Darcy friction factor
+        val term = (relRoughness / 3.7).pow(1.11) + (6.9 / reynolds)
+        val invSqrtF = -1.8 * log10(term)
+        val frictionFactor = (1.0 / (invSqrtF * invSqrtF)).coerceIn(0.012, 0.055)
+
+        val pvPa = 0.5 * densityKgM3 * velocityMs * velocityMs
+        val paPerM = frictionFactor * (1.0 / dhM) * pvPa
+        val runM = config.straightDuctLengthM.coerceIn(1.0, 250.0)
+        val straightPa = (paPerM * runM).roundToInt()
+
+        val k90 = config.elbows90Count.coerceIn(0, 30) * 0.35
+        val k45 = config.elbows45Count.coerceIn(0, 30) * 0.20
+        val kTees = config.teesOrBranchesCount.coerceIn(0, 15) * 0.55
+        val kTrans = config.transitionsCount.coerceIn(0, 15) * 0.25
+        val kDampers = config.volumeDampersCount.coerceIn(0, 10) * 0.52
+        val kSpigotEntry = 0.50
+        val kTerm = config.terminationType.kFactor
+
+        val loss90Pa = (k90 * pvPa).roundToInt()
+        val loss45Pa = (k45 * pvPa).roundToInt()
+        val lossTeesPa = (kTees * pvPa).roundToInt()
+        val lossTransPa = (kTrans * pvPa).roundToInt()
+        val lossDampersPa = (kDampers * pvPa).roundToInt()
+        val lossSpigotPa = (kSpigotEntry * pvPa).roundToInt()
+        val lossTermPa = (kTerm * pvPa).roundToInt()
+
+        val fittingsSumPa = loss90Pa + loss45Pa + lossTeesPa + lossTransPa + lossDampersPa + lossSpigotPa + lossTermPa
+        val rawExternalDuctPa = straightPa + fittingsSumPa
+        val safetyPct = config.safetyMarginPct.coerceIn(0, 30)
+        val safetyBufferPa = (rawExternalDuctPa * (safetyPct / 100.0)).roundToInt()
+        val totalExternalDuctPa = rawExternalDuctPa + safetyBufferPa
+
+        val hoodAndFilterDp = if (config.includeHoodAndFilterDp) {
+            val gfOp = bundle.greaseFilterResult?.operatingPressureDropPa ?: 0
+            max(bundle.hoodPressureDropPa, gfOp)
+        } else 0
+        val pcuInternalDp = if (config.includePcuStagesDp) {
+            bundle.pcuResult.pcuInternalStaticPressurePa
+        } else 0
+
+        val totalEspPa = hoodAndFilterDp + totalExternalDuctPa
+        val totalTspPa = totalEspPa + pcuInternalDp
+        val espInWg = totalEspPa * 0.00401865
+        val tspInWg = totalTspPa * 0.00401865
+        val fanShaftKw = ((flowM3s * totalTspPa) / (1000.0 * bundle.effectiveInput.pcuInput.fanType.totalEfficiency))
+
+        val totalDenom = totalTspPa.coerceAtLeast(1).toDouble()
+        fun pct(v: Int): Int = ((v / totalDenom) * 100.0).roundToInt()
+
+        val lines = buildList {
+            if (hoodAndFilterDp > 0) {
+                add(
+                    PressureDropComponentLine(
+                        componentName = "Hood Plenum & Grease Filter Stage",
+                        detailSpec = "${eff.hoodType.shortLabel} (${eff.treatmentOption.label})",
+                        pressureDropPa = hoodAndFilterDp,
+                        sharePct = pct(hoodAndFilterDp)
+                    )
+                )
+            }
+            add(
+                PressureDropComponentLine(
+                    componentName = "Spigot Collar Entry Loss",
+                    detailSpec = "Canopy top plenum collar takeoff (K = 0.50)",
+                    pressureDropPa = lossSpigotPa,
+                    sharePct = pct(lossSpigotPa)
+                )
+            )
+            add(
+                PressureDropComponentLine(
+                    componentName = "Straight Duct Run (${String.format("%.0f", runM)} m)",
+                    detailSpec = "$ductSpecLabel @ ${String.format("%.2f", paPerM)} Pa/m",
+                    pressureDropPa = straightPa,
+                    sharePct = pct(straightPa)
+                )
+            )
+            if (loss90Pa + loss45Pa > 0) {
+                add(
+                    PressureDropComponentLine(
+                        componentName = "90° & 45° Elbows",
+                        detailSpec = "${config.elbows90Count}× 90° (K=0.35) + ${config.elbows45Count}× 45° (K=0.20)",
+                        pressureDropPa = loss90Pa + loss45Pa,
+                        sharePct = pct(loss90Pa + loss45Pa)
+                    )
+                )
+            }
+            if (lossTeesPa + lossTransPa + lossDampersPa > 0) {
+                add(
+                    PressureDropComponentLine(
+                        componentName = "Tees, Transitions & Dampers",
+                        detailSpec = "${config.teesOrBranchesCount}× Branch + ${config.transitionsCount}× Transition + ${config.volumeDampersCount}× Damper",
+                        pressureDropPa = lossTeesPa + lossTransPa + lossDampersPa,
+                        sharePct = pct(lossTeesPa + lossTransPa + lossDampersPa)
+                    )
+                )
+            }
+            add(
+                PressureDropComponentLine(
+                    componentName = "Discharge Termination",
+                    detailSpec = "${config.terminationType.shortLabel} (K = ${String.format("%.2f", kTerm)})",
+                    pressureDropPa = lossTermPa,
+                    sharePct = pct(lossTermPa)
+                )
+            )
+            if (safetyBufferPa > 0) {
+                add(
+                    PressureDropComponentLine(
+                        componentName = "Engineering Safety Margin (+$safetyPct%)",
+                        detailSpec = "ASHRAE/CIBSE site fitting & fouling allowance on duct run",
+                        pressureDropPa = safetyBufferPa,
+                        sharePct = pct(safetyBufferPa)
+                    )
+                )
+            }
+            if (pcuInternalDp > 0) {
+                add(
+                    PressureDropComponentLine(
+                        componentName = "PCU Internal Filtration Stages",
+                        detailSpec = "Pre + Bag + UV-C + ESP + HEPA + Carbon + Casing",
+                        pressureDropPa = pcuInternalDp,
+                        sharePct = pct(pcuInternalDp)
+                    )
+                )
+            }
+        }
+
+        val notes = listOf(
+            "Darcy-Weisbach / Haaland Friction (${config.ductMaterial.shortLabel}, ε=${config.ductMaterial.roughnessMm} mm, T=${config.exhaustGasTempC}°C, ρ=${String.format("%.2f", densityKgM3)} kg/m³): ΔP_f = ${String.format("%.2f", paPerM)} Pa/m at ${String.format("%.2f", velocityMs)} m/s.",
+            "External Duct + Fittings + Hood Static Pressure (ESP) = $totalEspPa Pa (${String.format("%.2f", espInWg)} in.w.g.).",
+            "Total Fan Static Pressure including PCU stages (TSP) = $totalTspPa Pa (${String.format("%.2f", tspInWg)} in.w.g.) → Est. Fan Shaft Power = ${String.format("%.2f", fanShaftKw)} kW."
+        )
+
+        return PressureDropResult(
+            airflowM3h = flowM3h,
+            airflowCfm = flowCfm,
+            airflowLs = flowLs,
+            ductSpecLabel = ductSpecLabel,
+            hydraulicDiameterMm = (dhM * 1000.0).roundToInt(),
+            ductVelocityMs = velocityMs,
+            airDensityKgM3 = densityKgM3,
+            dynamicVelocityPressurePa = pvPa,
+            frictionLossPaPerM = paPerM,
+            straightDuctLossPa = straightPa,
+            fittingsAndSpigotLossPa = fittingsSumPa,
+            externalDuctSafetyBufferPa = safetyBufferPa,
+            totalExternalDuctAndFittingsPa = totalExternalDuctPa,
+            hoodAndFilterDropPa = hoodAndFilterDp,
+            pcuInternalDropPa = pcuInternalDp,
+            calculatedFanEspPa = totalEspPa,
+            calculatedFanTspPa = totalTspPa,
+            calculatedFanEspInWg = espInWg,
+            calculatedFanTspInWg = tspInWg,
+            estimatedFanShaftPowerKw = fanShaftKw,
+            breakdownLines = lines,
+            complianceNotes = notes
         )
     }
 
